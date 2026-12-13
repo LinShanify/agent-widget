@@ -41,6 +41,7 @@ enum Mode: String { case desktop, island, menubar }
 final class WidgetModel: ObservableObject {
     @Published var tiles: [Tile] = []
     var rings: [Ring] { tiles.flatMap { $0.rings } }
+    var islandTiles: [Tile] { tiles.filter { $0.id != "mac" } }
     @Published var mode: Mode = .desktop
     // 菜单栏和灵动岛显示的那一个：取第一个有数据的额度圆环。
     // 有的账号 Anthropic 不返回 5 小时窗口（five_hour 为 null），只取第一个就会一直显示「—」。
@@ -254,6 +255,15 @@ struct RingView: View {
     }
 }
 
+// 内圈（5 小时）用同色系浅一档，和外圈（一周）分开；红色告警不变浅
+func lighter(_ c: Color) -> Color {
+    let n = NSColor(c).usingColorSpace(.sRGB) ?? .white
+    let k = 0.45
+    return Color(red: n.redComponent + (1 - n.redComponent) * k,
+                 green: n.greenComponent + (1 - n.greenComponent) * k,
+                 blue: n.blueComponent + (1 - n.blueComponent) * k)
+}
+
 // 同心双环：外圈一周，内圈 5 小时；数字和倒计时都按「5h · 周」的顺序写
 struct DualRingView: View {
     let label: String
@@ -264,14 +274,7 @@ struct DualRingView: View {
         guard let p = r.pct else { return .clear }
         return p <= 20 ? lowRed : r.color
     }
-    // 内圈（5 小时）同色系浅一档，和外圈（一周）分开；红色告警不变浅
-    func light(_ c: Color) -> Color {
-        let n = NSColor(c).usingColorSpace(.sRGB) ?? .white
-        let k = 0.45
-        return Color(red: n.redComponent + (1 - n.redComponent) * k,
-                     green: n.greenComponent + (1 - n.greenComponent) * k,
-                     blue: n.blueComponent + (1 - n.blueComponent) * k)
-    }
+    func light(_ c: Color) -> Color { lighter(c) }
     func arc(_ r: Ring, width: CGFloat, lighter: Bool = false) -> some View {
         ZStack {
             Circle().stroke(Color.white.opacity(0.13), lineWidth: width)
@@ -417,10 +420,12 @@ final class IslandState: ObservableObject {
     @Published var notchWidth: CGFloat = 0
     @Published var barHeight: CGFloat = 30
     @Published var rowSize: CGSize = .zero     // 一排圆环的大小
+    @Published var miniWidth: CGFloat = 0      // 收起时一排小圆环的宽度（无刘海）
+    @Published var sideWidth: CGFloat = 62     // 有刘海时左右各一块的宽度
 
     var collapsedSize: CGSize {
-        notchWidth > 0 ? CGSize(width: notchWidth + 2 * 62, height: barHeight)
-                       : CGSize(width: 116, height: barHeight)
+        notchWidth > 0 ? CGSize(width: notchWidth + 2 * sideWidth, height: barHeight)
+                       : CGSize(width: max(116, miniWidth + 28), height: barHeight)
     }
     var expandedSize: CGSize {
         CGSize(width: max(rowSize.width + 36, collapsedSize.width),
@@ -442,6 +447,50 @@ struct MiniRing: View {
             Image(systemName: r?.symbol ?? "circle").font(.system(size: 7, weight: .bold)).foregroundStyle(.white)
         }
         .frame(width: 16, height: 16)
+    }
+}
+
+// 灵动岛收起时的一家：两个窗口都有数据画小同心圆（外圈周、内圈 5h），否则画单个小圆环；
+// 旁边的数字取两个窗口里更低的那个，也就是先用完的那个
+struct MiniTileView: View {
+    let t: Tile
+    func arc(_ r: Ring, width: CGFloat, size: CGFloat, inner: Bool) -> some View {
+        let p = r.pct ?? 0
+        let base: Color = p <= 20 ? lowRed : r.color
+        return ZStack {
+            Circle().stroke(Color.white.opacity(0.2), lineWidth: width)
+            Circle().trim(from: 0, to: CGFloat(p / 100))
+                .stroke(inner && p > 20 ? lighter(base) : base, style: StrokeStyle(lineWidth: width, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+        }
+        .frame(width: size, height: size)
+    }
+    var body: some View {
+        let live = t.live
+        let low = live.compactMap { $0.pct }.min()
+        HStack(spacing: 4) {
+            if live.count == 2, let f = t.five, let w = t.week {
+                ZStack {
+                    arc(w, width: 2.5, size: 16, inner: false)
+                    arc(f, width: 2, size: 8.5, inner: true)
+                }
+                .frame(width: 16, height: 16)
+            } else {
+                MiniRing(r: live.first ?? Ring(id: t.id, label: t.label, symbol: t.symbol, pct: nil, color: t.color, sub: ""))
+            }
+            Text(low.map { "\(Int($0.rounded()))" } ?? "—")
+                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle((low ?? 100) <= 20 ? lowRed : .white)
+                .fixedSize()
+        }
+    }
+}
+
+struct MiniRow: View {
+    let tiles: [Tile]
+    var body: some View {
+        HStack(spacing: 10) { ForEach(tiles) { MiniTileView(t: $0) } }.fixedSize()
     }
 }
 
@@ -479,17 +528,22 @@ struct IslandView: View {
             .font(.system(size: 13, weight: .semibold, design: .rounded))
             .monospacedDigit()
             .foregroundStyle(.white)
-        if st.notchWidth > 0 {
-            // 有刘海：圆环在刘海左边，数字在右边
+        let ai = model.islandTiles
+        if ai.isEmpty {
+            // 没有任何一家（只开了电量）：沿用原来的一个圆环加数字
+            HStack(spacing: 7) { MiniRing(r: model.primary); text }
+                .frame(height: st.barHeight)
+        } else if st.notchWidth > 0 {
+            // 有刘海：前一半在刘海左边，后一半在右边
+            let half = (ai.count + 1) / 2
             HStack(spacing: 0) {
-                MiniRing(r: model.primary).frame(width: 62)
+                MiniRow(tiles: Array(ai.prefix(half))).frame(width: st.sideWidth)
                 Spacer(minLength: st.notchWidth)
-                text.frame(width: 62)
+                MiniRow(tiles: Array(ai.dropFirst(half))).frame(width: st.sideWidth)
             }
             .frame(height: st.barHeight)
         } else {
-            HStack(spacing: 7) { MiniRing(r: model.primary); text }
-                .frame(height: st.barHeight)
+            MiniRow(tiles: ai).frame(height: st.barHeight)
         }
     }
 }
@@ -629,6 +683,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return h.fittingSize
     }
 
+    // 收起时：整排宽度，以及有刘海时左右两块里较宽那块的宽度
+    func measureMini() -> (CGFloat, CGFloat) {
+        let ai = model.islandTiles
+        guard !ai.isEmpty else { return (0, 62) }
+        func w(_ t: [Tile]) -> CGFloat { t.isEmpty ? 0 : NSHostingView(rootView: MiniRow(tiles: t)).fittingSize.width }
+        let half = (ai.count + 1) / 2
+        let side = max(w(Array(ai.prefix(half))), w(Array(ai.dropFirst(half)))) + 20
+        return (w(ai), max(62, side))
+    }
+
     func islandRect(expanded: Bool) -> NSRect? {
         guard let s = islandScreen() else { return nil }
         let g = topGeo(s)
@@ -644,6 +708,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         islandState.notchWidth = g.notchWidth
         islandState.barHeight = g.barHeight
         islandState.rowSize = measureRow()
+        (islandState.miniWidth, islandState.sideWidth) = measureMini()
         if let r = islandRect(expanded: islandState.expanded) { island.setFrame(r, display: true) }
     }
 
@@ -989,7 +1054,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.fitWindow()
                 if self.model.mode == .island {
                     let row = self.measureRow()
-                    if row != self.islandState.rowSize { self.layoutIsland() }
+                    let mini = self.measureMini()
+                    if row != self.islandState.rowSize || mini.0 != self.islandState.miniWidth
+                        || mini.1 != self.islandState.sideWidth { self.layoutIsland() }
                 }
             }
         }.store(in: &subs)
