@@ -71,6 +71,17 @@ def tikhub(folder):
     return {"id": "tikhub", "name": "TikHub", "amount": amt, "currency": "$"}
 
 
+def justoneapi(folder):
+    k = _env(folder, "justoneapi.env").get("JUSTONEAPI_TOKEN")
+    if not k:
+        return None
+    d = (_get("https://api.justoneapi.com/user/get-balance?token=" + urllib.parse.quote(k)).get("data") or {})
+    if d.get("availableBalance") is None:
+        return None
+    sym = {"CNY": "¥", "USD": "$"}.get(d.get("currency"), "")
+    return {"id": "justoneapi", "name": "JustOne", "amount": float(d["availableBalance"]), "currency": sym}
+
+
 def deepinfra(folder):
     k = _env(folder, "deepinfra.env").get("DEEPINFRA_API_KEY")
     if not k:
@@ -119,7 +130,7 @@ def serpapi(folder):
             "reset_epoch": _day_epoch(d.get("plan_renewal_date"))}
 
 
-BALANCES = [deepseek, tikhub, deepinfra]
+BALANCES = [deepseek, tikhub, justoneapi, deepinfra]
 MONTHLY = [tavily, firecrawl, serpapi]
 
 
