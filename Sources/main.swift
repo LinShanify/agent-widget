@@ -180,7 +180,10 @@ final class WidgetModel: ObservableObject {
     func reload() {
         let (bat, onAC) = battery()
         let mac = Ring(id: "mac", label: "Mac", symbol: onAC ? "bolt.fill" : "laptopcomputer", pct: bat, color: appleGreen, sub: onAC ? "充电中" : "")
-        let claude = [claudeRing("five_hour", label: "Claude 5h"), claudeRing("seven_day", label: "Claude 7天")]
+        // Claude：哪个窗口没数据就不画（有的账号 Anthropic 不返回 five_hour）；两个都没数据时照旧画空环，提示没取到
+        let claudeAll = [claudeRing("five_hour", label: "Claude 5h"), claudeRing("seven_day", label: "Claude 7天")]
+        let claudeHas = claudeAll.filter { $0.pct != nil }
+        let claude = claudeHas.isEmpty ? claudeAll : claudeHas
         let gemini = [geminiRing(match: ["5h", "five"], label: "Gemini 5h", id: "g-5h"),
                       geminiRing(match: ["week", "7d"], label: "Gemini 周", id: "g-week")]
         let agClaude = [agClaudeRing(match: ["5h", "five"], label: "AG 5h", id: "ac-5h"),
