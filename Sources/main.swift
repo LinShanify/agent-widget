@@ -29,7 +29,11 @@ final class WidgetModel: ObservableObject {
     @Published var rings: [Ring] = []
     @Published var mode: Mode = .desktop
     // 菜单栏和灵动岛收起时显示的那一个：第一家 AI 的第一个圆环（一般是 5h），没有就用电量
-    var primary: Ring? { rings.first { $0.id != "mac" } ?? rings.first }
+    // 菜单栏和灵动岛显示的那一个：取第一个有数据的额度圆环。
+    // 有的账号 Anthropic 不返回 5 小时窗口（five_hour 为 null），只取第一个就会一直显示「—」。
+    var primary: Ring? {
+        rings.first { $0.id != "mac" && $0.pct != nil } ?? rings.first { $0.id != "mac" } ?? rings.first
+    }
     private var timer: Timer?
 
     private var fetchTimer: Timer?
