@@ -120,9 +120,14 @@ final class WidgetModel: ObservableObject {
     }
 
     // Antigravity：quota 按桶 ID 存 remaining_fraction / reset_time / reset_in_seconds。
-    // 同一份 gemini.json 里既有 Gemini 的桶，也有 Antigravity 里 Claude 的桶，按桶 ID 里的厂商名分开。
+    // 同一份 gemini.json 里既有 Gemini 的桶，也有 Antigravity 里 Claude 的桶，按桶 ID 分开。
+    // 实测（Antigravity 2.40.0）：Claude 的桶叫 3p-5h / 3p-weekly，属于「Claude and GPT models」组
+    // （组内 Claude Opus 5.5、Claude Sonnet 5.5）；Gemini 的桶叫 gemini-5h / gemini-weekly。
+    // 带厂商名的写法留作兜底，以防以后改名。
     private static let agClaudeNames = ["claude", "anthropic", "opus", "sonnet"]
-    private func isAGClaude(_ l: String) -> Bool { WidgetModel.agClaudeNames.contains { l.contains($0) } }
+    private func isAGClaude(_ l: String) -> Bool {
+        l.hasPrefix("3p-") || WidgetModel.agClaudeNames.contains { l.contains($0) }
+    }
 
     private func geminiRing(match: [String], label: String, id: String) -> Ring {
         // Gemini：优先带 gemini 的桶；兜底时排除 Claude 的桶，免得把 Claude 额度画成 Gemini
