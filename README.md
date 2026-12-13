@@ -48,7 +48,7 @@ iPhone 版的 Claude 和 Codex 也可以**不用电脑，手机自己查**。
 | Claude 7天（橙色） | Claude 每周的额度还剩多少 |
 | Gemini 5h（蓝色） | Antigravity 里 Gemini 每 5 小时的额度还剩多少 |
 | Gemini 周（蓝色） | Antigravity 里 Gemini 每周的额度还剩多少 |
-| AG Claude 5h / 周（浅橙） | Antigravity 里 Claude 模型的额度（与上面 Claude 订阅是两个额度池）。只有 Antigravity 返回了 Claude 的额度才显示 |
+| AG 5h / AG 周（浅橙） | Antigravity 里 Claude 模型的额度（与上面 Claude 订阅是两个额度池）。只有 Antigravity 返回了 Claude 的额度才显示 |
 | Codex 5h（银灰） | Codex 每 5 小时的额度还剩多少 |
 | Codex 周（银灰） | Codex 每周的额度还剩多少 |
 

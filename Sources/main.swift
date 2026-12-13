@@ -183,8 +183,8 @@ final class WidgetModel: ObservableObject {
         let claude = [claudeRing("five_hour", label: "Claude 5h"), claudeRing("seven_day", label: "Claude 7天")]
         let gemini = [geminiRing(match: ["5h", "five"], label: "Gemini 5h", id: "g-5h"),
                       geminiRing(match: ["week", "7d"], label: "Gemini 周", id: "g-week")]
-        let agClaude = [agClaudeRing(match: ["5h", "five"], label: "AG Claude 5h", id: "ac-5h"),
-                        agClaudeRing(match: ["week", "7d"], label: "AG Claude 周", id: "ac-week")]
+        let agClaude = [agClaudeRing(match: ["5h", "five"], label: "AG 5h", id: "ac-5h"),
+                        agClaudeRing(match: ["week", "7d"], label: "AG 周", id: "ac-week")]
         let codexReal = [codexRing("five_hour", label: "Codex 5h"), codexRing("weekly", label: "Codex 周")].compactMap { $0 }
         let codex = codexReal.isEmpty
             ? [Ring(id: "x-five_hour", label: "Codex 5h", symbol: codeSymbol, pct: nil, color: codexSilver, sub: ""),
