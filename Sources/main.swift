@@ -229,7 +229,7 @@ struct RingView: View {
     }
 }
 
-// 同心双环：外圈一周，内圈 5 小时；数字按「5h · 周」写，倒计时取剩得少的那个
+// 同心双环：外圈一周，内圈 5 小时；数字和倒计时都按「5h · 周」的顺序写
 struct DualRingView: View {
     let label: String
     let symbol: String
@@ -259,7 +259,13 @@ struct DualRingView: View {
         }
     }
     func n(_ r: Ring) -> String { r.pct.map { "\(Int($0.rounded()))" } ?? "—" }
-    var tighter: Ring { (five.pct ?? 101) <= (week.pct ?? 101) ? five : week }
+    // 倒计时去掉「后」字才放得下两个；某个窗口没给重置时间写「—」，两个都没有就空着
+    func short(_ r: Ring) -> String { r.sub.hasSuffix("后") ? String(r.sub.dropLast()) : r.sub }
+    var resets: String {
+        let a = short(five), b = short(week)
+        if a.isEmpty && b.isEmpty { return "" }
+        return "\(a.isEmpty ? "—" : a) · \(b.isEmpty ? "—" : b)"
+    }
     var body: some View {
         VStack(spacing: 4) {
             ZStack {
@@ -279,10 +285,11 @@ struct DualRingView: View {
                 .font(.system(size: 10, weight: .medium))
                 .foregroundStyle(.white.opacity(0.62))
                 .lineLimit(1)
-            Text(tighter.sub.isEmpty ? (tighter.id == five.id ? week.sub : five.sub) : tighter.sub)
+            Text(resets)
                 .font(.system(size: 9))
                 .foregroundStyle(.white.opacity(0.42))
                 .lineLimit(1)
+                .minimumScaleFactor(0.8)
                 .frame(height: 11)
         }
         .frame(width: 80)
