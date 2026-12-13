@@ -27,6 +27,24 @@ struct Tile: Identifiable {
     var live: [Ring] { rings.filter { $0.pct != nil } }
 }
 
+// 下拉里的两组：按量付费的余额、按月给次数的额度（数据来自 balances.json，由 fetcher 写）
+struct Balance: Identifiable, Equatable {
+    let id: String
+    let name: String
+    let amount: Double
+    let currency: String
+    let low: Bool
+}
+struct Monthly: Identifiable, Equatable {
+    let id: String
+    let name: String
+    let left: Double
+    let total: Double
+    let reset: Double?
+    let low: Bool
+    var frac: Double { total > 0 ? max(0, min(1, left / total)) : 0 }
+}
+
 let clay = Color(red: 0.85, green: 0.47, blue: 0.34)     // Claude 陶土橙
 let agClay = Color(red: 0.96, green: 0.70, blue: 0.55)   // Antigravity 里的 Claude：浅一档的橙，和 Claude 订阅区分
 let geminiBlue = Color(red: 0.30, green: 0.55, blue: 0.96)
@@ -43,6 +61,10 @@ final class WidgetModel: ObservableObject {
     var rings: [Ring] { tiles.flatMap { $0.rings } }
     var islandTiles: [Tile] { tiles.filter { $0.id != "mac" } }
     @Published var mode: Mode = .desktop
+    @Published var balances: [Balance] = []
+    @Published var monthly: [Monthly] = []
+    @Published var drawerOpen = false
+    var hasExtras: Bool { !balances.isEmpty || !monthly.isEmpty }
     // 菜单栏和灵动岛显示的那一个：取第一个有数据的额度圆环。
     // 有的账号 Anthropic 不返回 5 小时窗口（five_hour 为 null），只取第一个就会一直显示「—」。
     var primary: Ring? {
@@ -215,6 +237,28 @@ final class WidgetModel: ObservableObject {
             if order.isEmpty { order = all }
         }
         tiles = (showMac ? [mac] : []) + order.compactMap { groups[$0] }
+        loadExtras()
+    }
+
+    // 余额低于阈值、月额度剩余低于百分比，就标成 low（下拉里变红）
+    private func loadExtras() {
+        let d = readJSON("balances.json") ?? [:]
+        let alerts = (readJSON("config.json")?["alerts"] as? [String: Any]) ?? [:]
+        let pct = num(alerts["monthly_pct"]) ?? 20
+        let b: [Balance] = ((d["balances"] as? [[String: Any]]) ?? []).compactMap { x in
+            guard let id = x["id"] as? String, let amt = num(x["amount"]) else { return nil }
+            let low = num(alerts[id]).map { amt < $0 } ?? false
+            return Balance(id: id, name: (x["name"] as? String) ?? id, amount: amt,
+                           currency: (x["currency"] as? String) ?? "", low: low)
+        }
+        let m: [Monthly] = ((d["monthly"] as? [[String: Any]]) ?? []).compactMap { x in
+            guard let id = x["id"] as? String, let left = num(x["left"]), let total = num(x["total"]), total > 0
+            else { return nil }
+            return Monthly(id: id, name: (x["name"] as? String) ?? id, left: left, total: total,
+                           reset: num(x["reset_epoch"]), low: left / total * 100 < pct)
+        }
+        if b != balances { balances = b }
+        if m != monthly { monthly = m }
     }
 }
 
@@ -339,6 +383,129 @@ struct TileView: View {
     }
 }
 
+// 可点区域：小组件在界面收到鼠标之前就把按下当拖动接走了，
+// 放在这块原生小视图上的点击会被放行（见 AppDelegate.isClickZone），其余地方照旧能拖
+final class ClickZoneView: NSView {
+    var action: () -> Void = {}
+    override func mouseDown(with event: NSEvent) { action() }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+struct ClickZone: NSViewRepresentable {
+    let action: () -> Void
+    func makeNSView(context: Context) -> ClickZoneView { let v = ClickZoneView(); v.action = action; return v }
+    func updateNSView(_ v: ClickZoneView, context: Context) { v.action = action }
+}
+
+func shortReset(_ t: Double?) -> String {
+    guard let t else { return "—" }
+    let s = Int(t - Date().timeIntervalSince1970)
+    if s <= 0 { return "已重置" }
+    if s >= 86400 { return "\(Int((Double(s) / 86400).rounded()))天" }
+    return "\(max(1, s / 3600))时"
+}
+
+func money(_ b: Balance) -> String {
+    let v = b.amount
+    return b.currency + (abs(v) >= 100 ? String(format: "%.0f", v) : String(format: "%.2f", v))
+}
+
+// 下拉：左栏余额，右栏月额度
+struct DrawerView: View {
+    @ObservedObject var model: WidgetModel
+    let dim = Color.white.opacity(0.62)
+    let dimmer = Color.white.opacity(0.42)
+    func head(_ t: String) -> some View {
+        Text(t).font(.system(size: 9)).foregroundStyle(dimmer).frame(height: 12)
+    }
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            if !model.balances.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    head("余额")
+                    ForEach(model.balances) { b in
+                        HStack(spacing: 6) {
+                            Text(b.name).font(.system(size: 10.5)).foregroundStyle(dim).lineLimit(1)
+                            Spacer(minLength: 4)
+                            Text(money(b))
+                                .font(.system(size: 11.5, weight: .semibold, design: .rounded)).monospacedDigit()
+                                .foregroundStyle(b.low ? lowRed : .white)
+                        }
+                        .frame(height: 16)
+                    }
+                }
+                .frame(width: 112)
+            }
+            if !model.balances.isEmpty && !model.monthly.isEmpty {
+                Rectangle().fill(Color.white.opacity(0.1)).frame(width: 0.5)
+            }
+            if !model.monthly.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    head("月额度")
+                    ForEach(model.monthly) { m in
+                        HStack(spacing: 8) {
+                            Text(m.name).font(.system(size: 10.5)).foregroundStyle(dim).lineLimit(1)
+                                .frame(width: 50, alignment: .leading)
+                            GeometryReader { g in
+                                ZStack(alignment: .leading) {
+                                    Capsule().fill(Color.white.opacity(0.13))
+                                    Capsule().fill(m.low ? lowRed : Color.white.opacity(0.85))
+                                        .frame(width: max(2, g.size.width * m.frac))
+                                }
+                            }
+                            .frame(minWidth: 24, maxHeight: 4)
+                            (Text(verbatim: "\(Int(m.left))").font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                                .foregroundColor(m.low ? lowRed : .white)
+                             + Text(verbatim: "/\(Int(m.total))").font(.system(size: 9)).foregroundColor(dimmer))
+                                .monospacedDigit().lineLimit(1).fixedSize()
+                            Text(shortReset(m.reset)).font(.system(size: 9)).foregroundStyle(dimmer)
+                                .frame(width: 26, alignment: .trailing)
+                        }
+                        .frame(height: 16)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 4)
+    }
+}
+
+// 底部：正中一个小箭头，点开 / 收起下拉。设置从右键菜单进
+struct HandleView: View {
+    @ObservedObject var model: WidgetModel
+    var body: some View {
+        ZStack {
+            HStack {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .rotationEffect(.degrees(model.drawerOpen ? 180 : 0))
+            }
+            .foregroundStyle(Color.white.opacity(0.45))
+            .frame(width: 48, height: 14)
+            .contentShape(Rectangle())
+            .overlay(ClickZone { withAnimation(.easeOut(duration: 0.2)) { model.drawerOpen.toggle() } })
+            .help(model.drawerOpen ? "收起" : "余额与月额度")
+        }
+        .frame(height: 14)
+    }
+}
+
+// 一整块：圆环 + 下拉 + 底部箭头。桌面小组件、灵动岛展开、菜单栏弹窗共用
+struct PanelView: View {
+    @ObservedObject var model: WidgetModel
+    var body: some View {
+        VStack(spacing: 0) {
+            RingsRow(model: model)
+            if model.hasExtras {
+                if model.drawerOpen {
+                    Rectangle().fill(Color.white.opacity(0.1)).frame(height: 0.5).padding(.top, 10)
+                    DrawerView(model: model).padding(.top, 8)
+                }
+                HandleView(model: model).padding(.top, 4)
+            }
+        }
+    }
+}
+
 // 一排圆环：桌面小组件、灵动岛展开、菜单栏弹窗共用
 struct RingsRow: View {
     @ObservedObject var model: WidgetModel
@@ -361,6 +528,7 @@ struct ModeMenuItems: View {
     @ObservedObject var model: WidgetModel
     var body: some View {
         Button("立即刷新") { model.runFetcher(force: true) }
+        Button("设置…") { controller()?.openSettings() }
         Divider()
         if model.mode != .desktop { Button("显示桌面小组件") { controller()?.setMode(.desktop) } }
         if model.mode != .island { Button("灵动岛模式") { controller()?.setMode(.island) } }
@@ -373,9 +541,10 @@ struct ModeMenuItems: View {
 struct WidgetView: View {
     @ObservedObject var model: WidgetModel
     var body: some View {
-        RingsRow(model: model)
+        PanelView(model: model)
             .padding(.horizontal, 16)
-            .padding(.vertical, 16)
+            .padding(.top, 16)
+            .padding(.bottom, model.hasExtras ? 4 : 16)
             .background(
                 RoundedRectangle(cornerRadius: 24, style: .continuous)
                     .fill(Color(white: 0.11).opacity(0.94))
@@ -509,7 +678,7 @@ struct IslandView: View {
             if st.expanded {
                 VStack(spacing: 0) {
                     Color.clear.frame(height: st.barHeight)
-                    RingsRow(model: model).padding(.top, 4)
+                    PanelView(model: model).padding(.top, 4)
                 }
                 .transition(.opacity.combined(with: .scale(scale: 0.85, anchor: .top)))
             } else {
@@ -592,7 +761,7 @@ struct PopoverView: View {
     @ObservedObject var model: WidgetModel
     var body: some View {
         VStack(spacing: 12) {
-            RingsRow(model: model)
+            PanelView(model: model)
             HStack(spacing: 8) {
                 Picker("", selection: Binding(get: { model.mode }, set: { controller()?.setMode($0) })) {
                     Text("桌面").tag(Mode.desktop)
@@ -605,12 +774,115 @@ struct PopoverView: View {
                 Spacer(minLength: 0)
                 Button { model.runFetcher(force: true) } label: { Image(systemName: "arrow.clockwise") }
                     .help("立即刷新")
+                Button { controller()?.openSettings() } label: { Image(systemName: "gearshape") }
+                    .help("设置")
                 Button { NSApp.terminate(nil) } label: { Image(systemName: "power") }
                     .help("退出小组件")
             }
             .buttonStyle(.borderless)
         }
         .padding(14)
+    }
+}
+
+// ───────── 设置窗口 ─────────
+
+// 读写 ~/.agent-widget/config.json，只改这里管的几项，其余原样保留
+final class SettingsStore: ObservableObject {
+    static let groups: [(String, String)] = [("mac", "电量"), ("claude", "Claude"), ("gemini", "Gemini"),
+                                             ("agclaude", "AG（Antigravity 里的 Claude）"), ("codex", "Codex")]
+    @Published var auto = true
+    @Published var show: Set<String> = []
+    @Published var alerts: [String: Double] = [:]
+    @Published var monthlyPct: Double = 20
+    @Published var interval: Double = 30
+    @Published var secretsDir = ""
+    private var url: URL { dataDir.appendingPathComponent("config.json") }
+
+    init() {
+        let o = (try? JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any]) ?? [:]
+        let list = ((o["show"] as? [String]) ?? []).map { $0.lowercased() }
+        auto = list.isEmpty
+        show = Set(list.isEmpty ? SettingsStore.groups.map { $0.0 } : list)
+        let a = (o["alerts"] as? [String: Any]) ?? [:]
+        for (k, v) in a where k != "monthly_pct" { if let d = (v as? NSNumber)?.doubleValue { alerts[k] = d } }
+        monthlyPct = (a["monthly_pct"] as? NSNumber)?.doubleValue ?? 20
+        interval = (o["balance_interval_min"] as? NSNumber)?.doubleValue ?? 30
+        secretsDir = (o["secrets_dir"] as? String) ?? ""
+    }
+
+    func save() {
+        var o = (try? JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any]) ?? [:]
+        if auto { o.removeValue(forKey: "show") }
+        else { o["show"] = SettingsStore.groups.map { $0.0 }.filter { show.contains($0) } }
+        var a: [String: Any] = alerts.mapValues { $0 }
+        a["monthly_pct"] = monthlyPct
+        o["alerts"] = a
+        o["balance_interval_min"] = Int(interval)
+        if secretsDir.isEmpty { o.removeValue(forKey: "secrets_dir") } else { o["secrets_dir"] = secretsDir }
+        if let d = try? JSONSerialization.data(withJSONObject: o, options: [.prettyPrinted, .sortedKeys]) {
+            try? d.write(to: url, options: .atomic)
+        }
+    }
+}
+
+struct SettingsView: View {
+    @ObservedObject var model: WidgetModel
+    @StateObject var st = SettingsStore()
+    func binding(_ id: String) -> Binding<Bool> {
+        Binding(get: { st.show.contains(id) },
+                set: { if $0 { st.show.insert(id) } else { st.show.remove(id) }; apply() })
+    }
+    func apply() { st.save(); model.reload() }
+    var body: some View {
+        Form {
+            Section("显示哪几家") {
+                Toggle("自动：哪家有数据就显示哪家，再加电量", isOn: Binding(get: { st.auto }, set: { st.auto = $0; apply() }))
+                ForEach(SettingsStore.groups, id: \.0) { g in
+                    Toggle(g.1, isOn: binding(g.0)).disabled(st.auto)
+                }
+            }
+            Section("显示方式") {
+                Picker("", selection: Binding(get: { model.mode }, set: { controller()?.setMode($0) })) {
+                    Text("桌面").tag(Mode.desktop)
+                    Text("灵动岛").tag(Mode.island)
+                    Text("只用菜单栏").tag(Mode.menubar)
+                }
+                .pickerStyle(.segmented).labelsHidden()
+            }
+            Section("余额低于多少变红") {
+                ForEach(model.balances) { b in
+                    HStack {
+                        Text(b.name)
+                        Spacer()
+                        Text(b.currency).foregroundStyle(.secondary)
+                        TextField("", value: Binding(get: { st.alerts[b.id] ?? 0 },
+                                                     set: { st.alerts[b.id] = $0; apply() }), format: .number)
+                            .frame(width: 70).multilineTextAlignment(.trailing)
+                    }
+                }
+                HStack {
+                    Text("月额度剩余低于")
+                    Spacer()
+                    TextField("", value: Binding(get: { st.monthlyPct }, set: { st.monthlyPct = $0; apply() }),
+                              format: .number)
+                        .frame(width: 70).multilineTextAlignment(.trailing)
+                    Text("%").foregroundStyle(.secondary)
+                }
+            }
+            Section("余额与月额度") {
+                Stepper("每 \(Int(st.interval)) 分钟查一次", value: Binding(get: { st.interval },
+                        set: { st.interval = $0; apply() }), in: 5...240, step: 5)
+                TextField("放 API key 的文件夹", text: Binding(get: { st.secretsDir }, set: { st.secretsDir = $0 }))
+                    .onSubmit { apply() }
+                Text("文件夹里一个服务一个 .env 文件。key 只在查询时读进内存，不会写进小组件的数据文件。")
+                    .font(.caption).foregroundStyle(.secondary)
+                Button("立即刷新") { st.save(); model.runFetcher(force: true) }
+            }
+        }
+        .formStyle(.grouped)
+        .frame(width: 420)
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -634,6 +906,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var islandTimer: Timer?
     var dragging = false
     let model = WidgetModel()
+    var settingsWindow: NSWindow?
+
+    func openSettings() {
+        popover.performClose(nil)
+        if settingsWindow == nil {
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 520),
+                             styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            w.title = "Agent 额度小组件 设置"
+            w.isReleasedWhenClosed = false
+            settingsWindow = w
+        }
+        // 每次打开重新读一遍设置文件
+        let h = NSHostingView(rootView: SettingsView(model: model))
+        settingsWindow?.contentView = h
+        settingsWindow?.setContentSize(h.fittingSize)
+        settingsWindow?.center()
+        NSApp.activate(ignoringOtherApps: true)
+        settingsWindow?.makeKeyAndOrderFront(nil)
+    }
 
     // ── 桌面小组件 ──
 
@@ -679,7 +970,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func measureRow() -> CGSize {
-        let h = NSHostingView(rootView: RingsRow(model: model))
+        let h = NSHostingView(rootView: PanelView(model: model))
         return h.fittingSize
     }
 
@@ -860,6 +1151,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // ── 拖动 ──
 
+    // 按下的位置落在某个可点区域里，就直接执行它（SwiftUI 的宿主视图不一定把命中交给子视图，所以自己算坐标）
+    func clickZone(at e: NSEvent) -> ClickZoneView? {
+        guard let cv = e.window?.contentView else { return nil }
+        func walk(_ v: NSView) -> ClickZoneView? {
+            if let z = v as? ClickZoneView, !z.isHiddenOrHasHiddenAncestor,
+               z.convert(z.bounds, to: nil).contains(e.locationInWindow) { return z }
+            for s in v.subviews.reversed() { if let z = walk(s) { return z } }
+            return nil
+        }
+        return walk(cv)
+    }
+
     func whenMouseUp(_ f: @escaping () -> Void) {
         if NSEvent.pressedMouseButtons & 1 == 0 { f(); return }
         Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { t in
@@ -953,6 +1256,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         item("只用菜单栏（隐藏桌面小组件）", #selector(menuBarOnly), model.mode == .menubar)
         m.addItem(.separator())
         item("立即刷新", #selector(menuRefresh))
+        item("设置…", #selector(menuSettings))
         item("退出小组件", #selector(menuQuit))
         return m
     }
@@ -961,6 +1265,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc func menuBarOnly() { setMode(.menubar) }
     @objc func menuRefresh() { model.runFetcher(force: true) }
     @objc func menuQuit() { NSApp.terminate(nil) }
+    @objc func menuSettings() { openSettings() }
 
     @objc func statusClicked(_ sender: NSStatusBarButton) {
         let e = NSApp.currentEvent
@@ -1042,6 +1347,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // 这里在事件分发给界面之前就接住，小组件不在前台时的第一下点击也能拖。右键菜单不受影响。
         dragMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
             guard let self else { return event }
+            if event.window === self.window || event.window === self.island, let z = self.clickZone(at: event) {
+                z.action(); return nil
+            }
             if event.window === self.window { self.dragDesk(event); return nil }
             if event.window === self.island { self.dragIsland(event); return nil }
             return event
@@ -1060,6 +1368,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
         }.store(in: &subs)
+
+        Publishers.Merge3(model.$drawerOpen.map { _ in () }, model.$balances.map { _ in () }, model.$monthly.map { _ in () })
+            .receive(on: RunLoop.main).sink { [weak self] _ in
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.fitWindow()
+                    if self.model.mode == .island { self.layoutIsland() }
+                    if self.popover.isShown, let v = self.popover.contentViewController?.view {
+                        self.popover.contentSize = v.fittingSize
+                    }
+                }
+            }.store(in: &subs)
 
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                                object: nil, queue: .main) { [weak self] _ in

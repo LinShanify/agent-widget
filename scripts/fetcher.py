@@ -16,6 +16,7 @@ import datetime, json, os, re, subprocess, sys, time, urllib.error, urllib.reque
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from common import load, save, sync_icloud
+import balances
 
 STATE = "fetcher_state.json"
 CLAUDE_INTERVAL = 120          # Claude 接口每 2 分钟最多查一次
@@ -379,6 +380,10 @@ def main():
     if due(state, "codex", CODEX_INTERVAL):
         state["codex_last"] = time.time()
         fetch_codex(state)
+    try:   # API 余额与月额度（只有 config.json 写了 secrets_dir 才查）
+        balances.fetch(state, log, force="--force" in sys.argv)
+    except Exception as e:
+        log("balances:", e)
     save(STATE, state)
     sync_icloud()
 

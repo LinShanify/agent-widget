@@ -1,0 +1,149 @@
+"""API 余额与月额度：按量付费的服务查余额，按月给次数的服务查本月还剩多少。
+
+只有在 ~/.agent-widget/config.json 里写了 "secrets_dir"（放 API key 的文件夹）才会查。
+那个文件夹里一个服务一个 <名字>.env 文件，每行 变量名=值。
+key 只在查询时读进内存，发给该服务自己的接口；结果文件 balances.json 只存数字，不存 key。
+"""
+import datetime, json, os, re, time, urllib.parse, urllib.request
+
+from common import load, save
+
+DEFAULT_INTERVAL_MIN = 30
+
+
+def _env(folder, fname):
+    out = {}
+    try:
+        with open(os.path.join(folder, fname)) as f:
+            for line in f:
+                m = re.match(r"^\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$", line)
+                if m:
+                    out[m[1]] = m[2].strip('"').strip("'")
+    except OSError:
+        pass
+    return out
+
+
+def _get(url, headers=None, timeout=12):
+    h = {"User-Agent": "agent-widget", "Accept": "application/json"}
+    h.update(headers or {})
+    req = urllib.request.Request(url, headers=h)
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.load(r)
+
+
+def _day_epoch(s):
+    """'2026-12-25' 或 ISO 时间 → 秒。"""
+    if not s:
+        return None
+    try:
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
+            return datetime.datetime.strptime(s, "%Y-%m-%d").timestamp()
+        return datetime.datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
+    except Exception:
+        return None
+
+
+# ---------------- 按量付费：余额 ----------------
+
+def deepseek(folder):
+    k = _env(folder, "deepseek.env").get("DEEPSEEK_API_KEY")
+    if not k:
+        return None
+    d = _get("https://api.deepseek.com/user/balance", {"Authorization": f"Bearer {k}"})
+    infos = d.get("balance_infos") or []
+    pick = next((i for i in infos if float(i.get("total_balance") or 0) > 0), infos[0] if infos else None)
+    if not pick:
+        return None
+    sym = {"CNY": "¥", "USD": "$"}.get(pick.get("currency"), "")
+    return {"id": "deepseek", "name": "DeepSeek", "amount": float(pick["total_balance"]), "currency": sym}
+
+
+def tikhub(folder):
+    e = _env(folder, "verblica.env")
+    k = e.get("TIKHUB_API_KEY")
+    if not k:
+        return None
+    base = (e.get("TIKHUB_BASE_URL") or "https://api.tikhub.io").rstrip("/")
+    d = _get(base + "/api/v1/tikhub/user/get_user_info", {"Authorization": f"Bearer {k}"})
+    u = d.get("user_data") or {}
+    amt = float(u.get("balance") or 0) + float(u.get("free_credit") or 0)
+    return {"id": "tikhub", "name": "TikHub", "amount": amt, "currency": "$"}
+
+
+def deepinfra(folder):
+    k = _env(folder, "deepinfra.env").get("DEEPINFRA_API_KEY")
+    if not k:
+        return None
+    # 需要 key 带 billing:read。可用余额 = -stripe_balance - recent（与控制台「Prepaid credits」一致）
+    d = _get("https://api.deepinfra.com/payment/checklist", {"Authorization": f"Bearer {k}"})
+    amt = -float(d.get("stripe_balance") or 0) - float(d.get("recent") or 0)
+    return {"id": "deepinfra", "name": "DeepInfra", "amount": round(amt, 2), "currency": "$"}
+
+
+# ---------------- 按月给次数：本月剩余 ----------------
+
+def tavily(folder):
+    k = _env(folder, "tavily.env").get("TAVILY_API_KEY")
+    if not k:
+        return None
+    a = (_get("https://api.tavily.com/usage", {"Authorization": f"Bearer {k}"}).get("account") or {})
+    total = a.get("plan_limit")
+    if not total:
+        return None
+    # 接口不返回重置日期
+    return {"id": "tavily", "name": "Tavily", "left": total - (a.get("plan_usage") or 0), "total": total,
+            "reset_epoch": None}
+
+
+def firecrawl(folder):
+    k = _env(folder, "firecrawl.env").get("FIRECRAWL_API_KEY")
+    if not k:
+        return None
+    d = (_get("https://api.firecrawl.dev/v2/team/credit-usage", {"Authorization": f"Bearer {k}"}).get("data") or {})
+    if d.get("planCredits") is None:
+        return None
+    return {"id": "firecrawl", "name": "Firecrawl", "left": d.get("remainingCredits"), "total": d["planCredits"],
+            "reset_epoch": _day_epoch(d.get("billingPeriodEnd"))}
+
+
+def serpapi(folder):
+    k = _env(folder, "serpapi.env").get("SERPAPI_API_KEY")
+    if not k:
+        return None
+    d = _get("https://serpapi.com/account.json?api_key=" + urllib.parse.quote(k))
+    total = d.get("searches_per_month")
+    if not total:
+        return None
+    return {"id": "serpapi", "name": "SerpApi", "left": d.get("total_searches_left"), "total": total,
+            "reset_epoch": _day_epoch(d.get("plan_renewal_date"))}
+
+
+BALANCES = [deepseek, tikhub, deepinfra]
+MONTHLY = [tavily, firecrawl, serpapi]
+
+
+def fetch(state, log=lambda *a: None, force=False):
+    cfg = load("config.json")
+    folder = cfg.get("secrets_dir")
+    if not folder:
+        return
+    folder = os.path.expanduser(folder)
+    interval = max(5, int(cfg.get("balance_interval_min") or DEFAULT_INTERVAL_MIN)) * 60
+    if not force and time.time() - state.get("balances_last", 0) < interval:
+        return
+    state["balances_last"] = time.time()
+    old = load("balances.json")
+    old_by_id = {x.get("id"): x for x in (old.get("balances") or []) + (old.get("monthly") or [])}
+    out = {"updated": time.time(), "balances": [], "monthly": []}
+    for group, fns in (("balances", BALANCES), ("monthly", MONTHLY)):
+        for fn in fns:
+            try:
+                r = fn(folder)
+            except Exception as e:      # 某一家查失败：沿用上次的数，不让它从列表里消失
+                log(f"balances: {fn.__name__}", e)
+                r = old_by_id.get(fn.__name__)
+            if r:
+                out[group].append(r)
+    save("balances.json", out)
+    log("balances: ok", out)
