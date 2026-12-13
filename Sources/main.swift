@@ -16,6 +16,7 @@ struct Ring: Identifiable {
 }
 
 let clay = Color(red: 0.85, green: 0.47, blue: 0.34)     // Claude 陶土橙
+let agClay = Color(red: 0.96, green: 0.70, blue: 0.55)   // Antigravity 里的 Claude：浅一档的橙，和 Claude 订阅区分
 let geminiBlue = Color(red: 0.30, green: 0.55, blue: 0.96)
 let codexSilver = Color(red: 0.86, green: 0.88, blue: 0.92)  // ChatGPT 黑白配色，用浅银灰
 let codeSymbol = "chevron.left.forwardslash.chevron.right"
@@ -118,14 +119,30 @@ final class WidgetModel: ObservableObject {
         return Ring(id: "c-\(key)", label: label, symbol: "asterisk", pct: pct, color: clay, sub: countdown(reset))
     }
 
-    // Gemini（Antigravity CLI）：quota 按桶 ID 存 remaining_fraction / reset_time / reset_in_seconds
+    // Antigravity：quota 按桶 ID 存 remaining_fraction / reset_time / reset_in_seconds。
+    // 同一份 gemini.json 里既有 Gemini 的桶，也有 Antigravity 里 Claude 的桶，按桶 ID 里的厂商名分开。
+    private static let agClaudeNames = ["claude", "anthropic", "opus", "sonnet"]
+    private func isAGClaude(_ l: String) -> Bool { WidgetModel.agClaudeNames.contains { l.contains($0) } }
+
     private func geminiRing(match: [String], label: String, id: String) -> Ring {
+        // Gemini：优先带 gemini 的桶；兜底时排除 Claude 的桶，免得把 Claude 额度画成 Gemini
+        agRing(match: match, label: label, id: id, symbol: "sparkle", color: geminiBlue,
+               prefer: { $0.contains("gemini") }, allow: { !self.isAGClaude($0) })
+    }
+
+    private func agClaudeRing(match: [String], label: String, id: String) -> Ring {
+        agRing(match: match, label: label, id: id, symbol: "asterisk", color: agClay,
+               prefer: { self.isAGClaude($0) }, allow: { self.isAGClaude($0) })
+    }
+
+    private func agRing(match: [String], label: String, id: String, symbol: String, color: Color,
+                        prefer: (String) -> Bool, allow: (String) -> Bool) -> Ring {
         let g = readJSON("gemini.json")
         let updated = num(g?["updated"]) ?? 0
         let quota = (g?["quota"] as? [String: Any]) ?? [:]
         let keys = quota.keys.sorted()
-        let pick = keys.first { k in let l = k.lowercased(); return l.contains("gemini") && match.contains { l.contains($0) } }
-            ?? keys.first { k in let l = k.lowercased(); return match.contains { l.contains($0) } }
+        let pick = keys.first { k in let l = k.lowercased(); return prefer(l) && match.contains { l.contains($0) } }
+            ?? keys.first { k in let l = k.lowercased(); return allow(l) && match.contains { l.contains($0) } }
         var pct: Double? = nil
         var reset: Double? = nil
         if let k = pick, let b = quota[k] as? [String: Any] {
@@ -137,7 +154,7 @@ final class WidgetModel: ObservableObject {
             // 本地服务偶尔给出已经过去的重置时间，这时以剩余比例为准，只是不显示倒计时
             if let r = reset, r < Date().timeIntervalSince1970 { reset = nil }
         }
-        return Ring(id: id, label: label, symbol: "sparkle", pct: pct, color: geminiBlue, sub: countdown(reset))
+        return Ring(id: id, label: label, symbol: symbol, pct: pct, color: color, sub: countdown(reset))
     }
 
     // Codex（ChatGPT）：格式同 Claude；没有 codex.json 或该窗口不存在（免费账号可能只有一个窗口）就不显示
@@ -157,16 +174,19 @@ final class WidgetModel: ObservableObject {
         let claude = [claudeRing("five_hour", label: "Claude 5h"), claudeRing("seven_day", label: "Claude 7天")]
         let gemini = [geminiRing(match: ["5h", "five"], label: "Gemini 5h", id: "g-5h"),
                       geminiRing(match: ["week", "7d"], label: "Gemini 周", id: "g-week")]
+        let agClaude = [agClaudeRing(match: ["5h", "five"], label: "AG Claude 5h", id: "ac-5h"),
+                        agClaudeRing(match: ["week", "7d"], label: "AG Claude 周", id: "ac-week")]
         let codexReal = [codexRing("five_hour", label: "Codex 5h"), codexRing("weekly", label: "Codex 周")].compactMap { $0 }
         let codex = codexReal.isEmpty
             ? [Ring(id: "x-five_hour", label: "Codex 5h", symbol: codeSymbol, pct: nil, color: codexSilver, sub: ""),
                Ring(id: "x-weekly", label: "Codex 周", symbol: codeSymbol, pct: nil, color: codexSilver, sub: "")]
             : codexReal
-        let groups: [String: [Ring]] = ["claude": claude, "gemini": gemini, "codex": codex]
+        let groups: [String: [Ring]] = ["claude": claude, "gemini": gemini, "agclaude": agClaude, "codex": codex]
         let has: [String: Bool] = ["claude": claude.contains { $0.pct != nil },
                                    "gemini": gemini.contains { $0.pct != nil },
+                                   "agclaude": agClaude.contains { $0.pct != nil },
                                    "codex": !codexReal.isEmpty]
-        let all = ["claude", "gemini", "codex"]
+        let all = ["claude", "gemini", "agclaude", "codex"]
         let want = ((readJSON("config.json")?["show"] as? [String]) ?? []).map { $0.lowercased() }
         var order = want.filter { groups[$0] != nil }
         var showMac = want.contains("mac")
