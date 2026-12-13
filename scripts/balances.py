@@ -92,6 +92,23 @@ def deepinfra(folder):
     return {"id": "deepinfra", "name": "DeepInfra", "amount": round(amt, 2), "currency": "$"}
 
 
+# ---------------- 按量付费：本月已花（不是余额，越高越要注意） ----------------
+
+def neon(folder):
+    e = _env(folder, "neon-api.env")
+    k, pid = e.get("NEON_API_KEY"), e.get("NEON_PROJECT_ID")
+    if not k or not pid:
+        return None
+    # 只限一个项目的 key 读不了组织级用量接口，项目详情里的 compute_time_seconds 是本计费期的计算用量
+    p = (_get(f"https://console.neon.tech/api/v2/projects/{pid}", {"Authorization": f"Bearer {k}"}).get("project") or {})
+    secs = p.get("compute_time_seconds")
+    if secs is None:
+        return None
+    price = float(load("config.json").get("neon_cu_price") or 0.106)   # Launch 档每 CU·小时美元价
+    return {"id": "neon", "name": "Neon 本月", "amount": round(secs / 3600 * price, 2), "currency": "$",
+            "spend": True, "reset_epoch": _day_epoch(p.get("consumption_period_end"))}
+
+
 # ---------------- 按月给次数：本月剩余 ----------------
 
 def tavily(folder):
@@ -130,7 +147,7 @@ def serpapi(folder):
             "reset_epoch": _day_epoch(d.get("plan_renewal_date"))}
 
 
-BALANCES = [deepseek, tikhub, justoneapi, deepinfra]
+BALANCES = [deepseek, tikhub, justoneapi, deepinfra, neon]
 MONTHLY = [tavily, firecrawl, serpapi]
 
 

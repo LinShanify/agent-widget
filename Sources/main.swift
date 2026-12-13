@@ -33,6 +33,7 @@ struct Balance: Identifiable, Equatable {
     let name: String
     let amount: Double
     let currency: String
+    let spend: Bool       // true = 本月已花（Neon），超过阈值才变红；false = 余额，低于阈值变红
     let low: Bool
 }
 struct Monthly: Identifiable, Equatable {
@@ -247,9 +248,10 @@ final class WidgetModel: ObservableObject {
         let pct = num(alerts["monthly_pct"]) ?? 20
         let b: [Balance] = ((d["balances"] as? [[String: Any]]) ?? []).compactMap { x in
             guard let id = x["id"] as? String, let amt = num(x["amount"]) else { return nil }
-            let low = num(alerts[id]).map { amt < $0 } ?? false
+            let spend = (x["spend"] as? Bool) ?? false
+            let low = num(alerts[id]).map { spend ? amt > $0 : amt < $0 } ?? false
             return Balance(id: id, name: (x["name"] as? String) ?? id, amount: amt,
-                           currency: (x["currency"] as? String) ?? "", low: low)
+                           currency: (x["currency"] as? String) ?? "", spend: spend, low: low)
         }
         let m: [Monthly] = ((d["monthly"] as? [[String: Any]]) ?? []).compactMap { x in
             guard let id = x["id"] as? String, let left = num(x["left"]), let total = num(x["total"]), total > 0
@@ -850,10 +852,10 @@ struct SettingsView: View {
                 }
                 .pickerStyle(.segmented).labelsHidden()
             }
-            Section("余额低于多少变红") {
+            Section("余额低于多少变红（Neon 本月花费是高于多少变红）") {
                 ForEach(model.balances) { b in
                     HStack {
-                        Text(b.name)
+                        Text(b.spend ? "\(b.name)（高于）" : b.name)
                         Spacer()
                         Text(b.currency).foregroundStyle(.secondary)
                         TextField("", value: Binding(get: { st.alerts[b.id] ?? 0 },
