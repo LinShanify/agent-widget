@@ -15,6 +15,18 @@ struct Ring: Identifiable {
     let sub: String       // 重置倒计时 / 充电状态
 }
 
+// 一家一格：5 小时窗口画内圈，一周窗口画外圈；哪个窗口没数据就不画
+struct Tile: Identifiable {
+    let id: String
+    let label: String     // 厂商名，两个窗口都有时用
+    let symbol: String
+    let color: Color
+    let five: Ring?
+    let week: Ring?
+    var rings: [Ring] { [five, week].compactMap { $0 } }
+    var live: [Ring] { rings.filter { $0.pct != nil } }
+}
+
 let clay = Color(red: 0.85, green: 0.47, blue: 0.34)     // Claude 陶土橙
 let agClay = Color(red: 0.96, green: 0.70, blue: 0.55)   // Antigravity 里的 Claude：浅一档的橙，和 Claude 订阅区分
 let geminiBlue = Color(red: 0.30, green: 0.55, blue: 0.96)
@@ -27,9 +39,9 @@ let lowRed = Color(red: 1.0, green: 0.27, blue: 0.23)
 enum Mode: String { case desktop, island, menubar }
 
 final class WidgetModel: ObservableObject {
-    @Published var rings: [Ring] = []
+    @Published var tiles: [Tile] = []
+    var rings: [Ring] { tiles.flatMap { $0.rings } }
     @Published var mode: Mode = .desktop
-    // 菜单栏和灵动岛收起时显示的那一个：第一家 AI 的第一个圆环（一般是 5h），没有就用电量
     // 菜单栏和灵动岛显示的那一个：取第一个有数据的额度圆环。
     // 有的账号 Anthropic 不返回 5 小时窗口（five_hour 为 null），只取第一个就会一直显示「—」。
     var primary: Ring? {
@@ -179,35 +191,29 @@ final class WidgetModel: ObservableObject {
     // 没有这个文件就自动：哪家有数据显示哪家，再加上 Mac 电量。一家数据都没有（刚装好）就三家都显示“—”。
     func reload() {
         let (bat, onAC) = battery()
-        let mac = Ring(id: "mac", label: "Mac", symbol: onAC ? "bolt.fill" : "laptopcomputer", pct: bat, color: appleGreen, sub: onAC ? "充电中" : "")
-        // Claude：哪个窗口没数据就不画（有的账号 Anthropic 不返回 five_hour）；两个都没数据时照旧画空环，提示没取到
-        let claudeAll = [claudeRing("five_hour", label: "Claude 5h"), claudeRing("seven_day", label: "Claude 7天")]
-        let claudeHas = claudeAll.filter { $0.pct != nil }
-        let claude = claudeHas.isEmpty ? claudeAll : claudeHas
-        let gemini = [geminiRing(match: ["5h", "five"], label: "Gemini 5h", id: "g-5h"),
-                      geminiRing(match: ["week", "7d"], label: "Gemini 周", id: "g-week")]
-        let agClaude = [agClaudeRing(match: ["5h", "five"], label: "AG 5h", id: "ac-5h"),
-                        agClaudeRing(match: ["week", "7d"], label: "AG 周", id: "ac-week")]
-        let codexReal = [codexRing("five_hour", label: "Codex 5h"), codexRing("weekly", label: "Codex 周")].compactMap { $0 }
-        let codex = codexReal.isEmpty
-            ? [Ring(id: "x-five_hour", label: "Codex 5h", symbol: codeSymbol, pct: nil, color: codexSilver, sub: ""),
-               Ring(id: "x-weekly", label: "Codex 周", symbol: codeSymbol, pct: nil, color: codexSilver, sub: "")]
-            : codexReal
-        let groups: [String: [Ring]] = ["claude": claude, "gemini": gemini, "agclaude": agClaude, "codex": codex]
-        let has: [String: Bool] = ["claude": claude.contains { $0.pct != nil },
-                                   "gemini": gemini.contains { $0.pct != nil },
-                                   "agclaude": agClaude.contains { $0.pct != nil },
-                                   "codex": !codexReal.isEmpty]
+        let macRing = Ring(id: "mac", label: "Mac", symbol: onAC ? "bolt.fill" : "laptopcomputer", pct: bat, color: appleGreen, sub: onAC ? "充电中" : "")
+        let mac = Tile(id: "mac", label: "Mac", symbol: macRing.symbol, color: appleGreen, five: nil, week: macRing)
+        let claude = Tile(id: "claude", label: "Claude", symbol: "asterisk", color: clay,
+                          five: claudeRing("five_hour", label: "Claude 5h"), week: claudeRing("seven_day", label: "Claude 7天"))
+        let gemini = Tile(id: "gemini", label: "Gemini", symbol: "sparkle", color: geminiBlue,
+                          five: geminiRing(match: ["5h", "five"], label: "Gemini 5h", id: "g-5h"),
+                          week: geminiRing(match: ["week", "7d"], label: "Gemini 周", id: "g-week"))
+        let agClaude = Tile(id: "agclaude", label: "AG", symbol: "asterisk", color: agClay,
+                            five: agClaudeRing(match: ["5h", "five"], label: "AG 5h", id: "ac-5h"),
+                            week: agClaudeRing(match: ["week", "7d"], label: "AG 周", id: "ac-week"))
+        let codex = Tile(id: "codex", label: "Codex", symbol: codeSymbol, color: codexSilver,
+                         five: codexRing("five_hour", label: "Codex 5h"), week: codexRing("weekly", label: "Codex 周"))
+        let groups: [String: Tile] = ["claude": claude, "gemini": gemini, "agclaude": agClaude, "codex": codex]
         let all = ["claude", "gemini", "agclaude", "codex"]
         let want = ((readJSON("config.json")?["show"] as? [String]) ?? []).map { $0.lowercased() }
         var order = want.filter { groups[$0] != nil }
         var showMac = want.contains("mac")
         if order.isEmpty && !showMac {
             showMac = true
-            order = all.filter { has[$0] == true }
+            order = all.filter { !(groups[$0]?.live.isEmpty ?? true) }
             if order.isEmpty { order = all }
         }
-        rings = (showMac ? [mac] : []) + order.flatMap { groups[$0] ?? [] }
+        tiles = (showMac ? [mac] : []) + order.compactMap { groups[$0] }
     }
 }
 
@@ -248,13 +254,88 @@ struct RingView: View {
     }
 }
 
+// 同心双环：外圈一周，内圈 5 小时；数字按「5h · 周」写，倒计时取剩得少的那个
+struct DualRingView: View {
+    let label: String
+    let symbol: String
+    let five: Ring
+    let week: Ring
+    func tint(_ r: Ring) -> Color {
+        guard let p = r.pct else { return .clear }
+        return p <= 20 ? lowRed : r.color
+    }
+    // 内圈（5 小时）同色系浅一档，和外圈（一周）分开；红色告警不变浅
+    func light(_ c: Color) -> Color {
+        let n = NSColor(c).usingColorSpace(.sRGB) ?? .white
+        let k = 0.45
+        return Color(red: n.redComponent + (1 - n.redComponent) * k,
+                     green: n.greenComponent + (1 - n.greenComponent) * k,
+                     blue: n.blueComponent + (1 - n.blueComponent) * k)
+    }
+    func arc(_ r: Ring, width: CGFloat, lighter: Bool = false) -> some View {
+        ZStack {
+            Circle().stroke(Color.white.opacity(0.13), lineWidth: width)
+            Circle()
+                .trim(from: 0, to: CGFloat((r.pct ?? 0) / 100))
+                .stroke(lighter && (r.pct ?? 0) > 20 ? light(tint(r)) : tint(r),
+                        style: StrokeStyle(lineWidth: width, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+                .animation(.easeOut(duration: 0.6), value: r.pct)
+        }
+    }
+    func n(_ r: Ring) -> String { r.pct.map { "\(Int($0.rounded()))" } ?? "—" }
+    var tighter: Ring { (five.pct ?? 101) <= (week.pct ?? 101) ? five : week }
+    var body: some View {
+        VStack(spacing: 4) {
+            ZStack {
+                arc(week, width: 6).frame(width: 54, height: 54)
+                arc(five, width: 5, lighter: true).frame(width: 36, height: 36)
+                Image(systemName: symbol)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white)
+            }
+            .frame(width: 54, height: 54)
+            Text("\(n(five)) · \(n(week))%")
+                .font(.system(size: 16, weight: .semibold, design: .rounded))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+            Text("\(label) 5h·周")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.white.opacity(0.62))
+                .lineLimit(1)
+            Text(tighter.sub.isEmpty ? (tighter.id == five.id ? week.sub : five.sub) : tighter.sub)
+                .font(.system(size: 9))
+                .foregroundStyle(.white.opacity(0.42))
+                .lineLimit(1)
+                .frame(height: 11)
+        }
+        .frame(width: 80)
+    }
+}
+
+// 一家一格：两个窗口都有数据画双环，只有一个画单环，都没有画空环
+struct TileView: View {
+    let t: Tile
+    var body: some View {
+        let live = t.live
+        if live.count == 2, let f = t.five, let w = t.week {
+            DualRingView(label: t.label, symbol: t.symbol, five: f, week: w)
+        } else if let r = live.first {
+            RingView(r: r)
+        } else {
+            RingView(r: Ring(id: t.id, label: t.label, symbol: t.symbol, pct: nil, color: t.color, sub: ""))
+        }
+    }
+}
+
 // 一排圆环：桌面小组件、灵动岛展开、菜单栏弹窗共用
 struct RingsRow: View {
     @ObservedObject var model: WidgetModel
     var body: some View {
         HStack(spacing: 8) {
-            ForEach(model.rings) { r in
-                RingView(r: r)
+            ForEach(model.tiles) { r in
+                TileView(t: r)
                 if r.id == "mac" {
                     Rectangle().fill(Color.white.opacity(0.1)).frame(width: 0.5, height: 70)
                 }
@@ -894,7 +975,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return event
         }
 
-        model.$rings.receive(on: RunLoop.main).sink { [weak self] rings in
+        model.$tiles.receive(on: RunLoop.main).sink { [weak self] _ in
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.updateStatus()
