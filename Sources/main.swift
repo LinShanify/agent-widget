@@ -35,6 +35,10 @@ struct Balance: Identifiable, Equatable {
     let currency: String
     let spend: Bool       // true = 本月已花（Neon），超过阈值才变红；false = 余额，低于阈值变红
     let low: Bool
+    var caption = ""      // 一句变化说明（fetcher 推算）
+    var bar: Double? = nil
+    var rate = ""
+    var sort: Double = 999
 }
 struct Monthly: Identifiable, Equatable {
     let id: String
@@ -43,7 +47,22 @@ struct Monthly: Identifiable, Equatable {
     let total: Double
     let reset: Double?
     let low: Bool
+    var caption = ""
+    var sort: Double = 999
     var frac: Double { total > 0 ? max(0, min(1, left / total)) : 0 }
+}
+
+// 下拉里的一张卡片：余额、已花、月额度统一成一种
+struct Card: Identifiable, Equatable {
+    let id: String
+    let name: String
+    let value: String
+    let sub: String
+    let caption: String
+    let bar: Double?
+    let alert: Bool
+    let help: String
+    let sort: Double
 }
 
 let clay = Color(red: 0.85, green: 0.47, blue: 0.34)     // Claude 陶土橙
@@ -64,7 +83,23 @@ final class WidgetModel: ObservableObject {
     @Published var mode: Mode = .desktop
     @Published var balances: [Balance] = []
     @Published var monthly: [Monthly] = []
-    @Published var drawerOpen = false
+    @Published var drawerOpen = UserDefaults.standard.bool(forKey: "drawerOpen") {
+        didSet { UserDefaults.standard.set(drawerOpen, forKey: "drawerOpen") }
+    }
+    @Published var extrasUpdated: Double = 0
+    // 卡片：快用完的排最前，其余按「还能撑几天」从少到多
+    var cards: [Card] {
+        let b = balances.map { x in
+            Card(id: x.id, name: x.name, value: money(x), sub: "", caption: x.caption, bar: x.bar, alert: x.low,
+                 help: [x.spend ? "本计费期已花（估算）" : "余额", x.rate].filter { !$0.isEmpty }.joined(separator: " · "),
+                 sort: x.sort)
+        }
+        let m = monthly.map { x in
+            Card(id: x.id, name: x.name, value: "\(Int(x.left))", sub: "/\(Int(x.total))", caption: x.caption,
+                 bar: x.frac, alert: x.low, help: "本月剩余次数", sort: x.sort)
+        }
+        return (b + m).sorted { ($0.alert ? 0 : 1, $0.sort) < ($1.alert ? 0 : 1, $1.sort) }
+    }
     var hasExtras: Bool { !balances.isEmpty || !monthly.isEmpty }
     // 菜单栏和灵动岛显示的那一个：取第一个有数据的额度圆环。
     // 有的账号 Anthropic 不返回 5 小时窗口（five_hour 为 null），只取第一个就会一直显示「—」。
@@ -249,18 +284,26 @@ final class WidgetModel: ObservableObject {
         let b: [Balance] = ((d["balances"] as? [[String: Any]]) ?? []).compactMap { x in
             guard let id = x["id"] as? String, let amt = num(x["amount"]) else { return nil }
             let spend = (x["spend"] as? Bool) ?? false
-            let low = num(alerts[id]).map { spend ? amt > $0 : amt < $0 } ?? false
+            let proj = num(x["proj"]) ?? amt
+            let over = num(alerts[id]).map { spend ? max(amt, proj) > $0 : amt < $0 } ?? false
             return Balance(id: id, name: (x["name"] as? String) ?? id, amount: amt,
-                           currency: (x["currency"] as? String) ?? "", spend: spend, low: low)
+                           currency: (x["currency"] as? String) ?? "", spend: spend,
+                           low: over || ((x["soon"] as? Bool) ?? false),
+                           caption: (x["caption"] as? String) ?? "", bar: num(x["bar"]),
+                           rate: (x["rate"] as? String) ?? "", sort: num(x["sort"]) ?? 999)
         }
         let m: [Monthly] = ((d["monthly"] as? [[String: Any]]) ?? []).compactMap { x in
             guard let id = x["id"] as? String, let left = num(x["left"]), let total = num(x["total"]), total > 0
             else { return nil }
             return Monthly(id: id, name: (x["name"] as? String) ?? id, left: left, total: total,
-                           reset: num(x["reset_epoch"]), low: left / total * 100 < pct)
+                           reset: num(x["reset_epoch"]),
+                           low: left / total * 100 < pct || ((x["soon"] as? Bool) ?? false),
+                           caption: (x["caption"] as? String) ?? "", sort: num(x["sort"]) ?? 999)
         }
         if b != balances { balances = b }
         if m != monthly { monthly = m }
+        let u = num(d["updated"]) ?? 0
+        if u != extrasUpdated { extrasUpdated = u }
     }
 }
 
@@ -411,63 +454,65 @@ func money(_ b: Balance) -> String {
     return b.currency + (abs(v) >= 100 ? String(format: "%.0f", v) : String(format: "%.2f", v))
 }
 
-// 下拉：左栏余额，右栏月额度
+// 下拉：一组小卡片，列数跟着上面那排圆环的宽度走；最紧张的在最前
+struct CardView: View {
+    let c: Card
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(c.name).font(.system(size: 9.5)).foregroundStyle(Color.white.opacity(0.62)).lineLimit(1)
+            (Text(verbatim: c.value).font(.system(size: 13, weight: .semibold, design: .rounded))
+                .foregroundColor(c.alert ? lowRed : .white)
+             + Text(verbatim: c.sub).font(.system(size: 8.5)).foregroundColor(Color.white.opacity(0.42)))
+                .monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
+            GeometryReader { g in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.white.opacity(0.12))
+                    if let f = c.bar {
+                        Capsule().fill(c.alert ? lowRed : Color.white.opacity(0.8))
+                            .frame(width: max(3, g.size.width * f))
+                    }
+                }
+            }
+            .frame(height: 3)
+            Text(c.caption)
+                .font(.system(size: 9))
+                .foregroundStyle(c.alert ? lowRed.opacity(0.9) : Color.white.opacity(0.42))
+                .lineLimit(1).minimumScaleFactor(0.85)
+        }
+        .padding(.horizontal, 6).padding(.vertical, 5)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.white.opacity(0.05)))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+            .stroke(c.alert ? lowRed.opacity(0.45) : Color.clear, lineWidth: 0.6))
+        .help(c.help)
+    }
+}
+
 struct DrawerView: View {
     @ObservedObject var model: WidgetModel
-    let dim = Color.white.opacity(0.62)
-    let dimmer = Color.white.opacity(0.42)
-    func head(_ t: String) -> some View {
-        Text(t).font(.system(size: 9)).foregroundStyle(dimmer).frame(height: 12)
+    // 上面那排圆环的宽度（格宽 64 / 80，间距 8），按它算几列，卡片不把小组件撑宽
+    var columns: Int {
+        let w = model.tiles.reduce(CGFloat(0)) { $0 + ($1.live.count == 2 ? 80 : 64) }
+            + CGFloat(max(0, model.tiles.count - 1)) * 8
+        return max(2, min(4, Int((w + 6) / 78)))
+    }
+    var ago: String {
+        guard model.extrasUpdated > 0 else { return "" }
+        let m = Int(Date().timeIntervalSince1970 - model.extrasUpdated) / 60
+        return m < 1 ? "刚刚更新" : m < 60 ? "\(m) 分钟前更新" : "\(m / 60) 小时前更新"
     }
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            if !model.balances.isEmpty {
-                VStack(alignment: .leading, spacing: 3) {
-                    head("余额")
-                    ForEach(model.balances) { b in
-                        HStack(spacing: 6) {
-                            Text(b.name).font(.system(size: 10.5)).foregroundStyle(dim).lineLimit(1)
-                            Spacer(minLength: 4)
-                            Text(money(b))
-                                .font(.system(size: 11.5, weight: .semibold, design: .rounded)).monospacedDigit()
-                                .foregroundStyle(b.low ? lowRed : .white)
-                        }
-                        .frame(height: 16)
-                    }
-                }
-                .frame(width: 112)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("余额与额度").font(.system(size: 9, weight: .medium)).foregroundStyle(Color.white.opacity(0.5))
+                Spacer()
+                Text(ago).font(.system(size: 9)).foregroundStyle(Color.white.opacity(0.35))
             }
-            if !model.balances.isEmpty && !model.monthly.isEmpty {
-                Rectangle().fill(Color.white.opacity(0.1)).frame(width: 0.5)
-            }
-            if !model.monthly.isEmpty {
-                VStack(alignment: .leading, spacing: 3) {
-                    head("月额度")
-                    ForEach(model.monthly) { m in
-                        HStack(spacing: 8) {
-                            Text(m.name).font(.system(size: 10.5)).foregroundStyle(dim).lineLimit(1)
-                                .frame(width: 50, alignment: .leading)
-                            GeometryReader { g in
-                                ZStack(alignment: .leading) {
-                                    Capsule().fill(Color.white.opacity(0.13))
-                                    Capsule().fill(m.low ? lowRed : Color.white.opacity(0.85))
-                                        .frame(width: max(2, g.size.width * m.frac))
-                                }
-                            }
-                            .frame(minWidth: 24, maxHeight: 4)
-                            (Text(verbatim: "\(Int(m.left))").font(.system(size: 11.5, weight: .semibold, design: .rounded))
-                                .foregroundColor(m.low ? lowRed : .white)
-                             + Text(verbatim: "/\(Int(m.total))").font(.system(size: 9)).foregroundColor(dimmer))
-                                .monospacedDigit().lineLimit(1).fixedSize()
-                            Text(shortReset(m.reset)).font(.system(size: 9)).foregroundStyle(dimmer)
-                                .frame(width: 26, alignment: .trailing)
-                        }
-                        .frame(height: 16)
-                    }
-                }
+            .padding(.horizontal, 2)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: columns), spacing: 6) {
+                ForEach(model.cards) { CardView(c: $0) }
             }
         }
-        .padding(.horizontal, 4)
     }
 }
 
@@ -500,7 +545,7 @@ struct PanelView: View {
             if model.hasExtras {
                 if model.drawerOpen {
                     Rectangle().fill(Color.white.opacity(0.1)).frame(height: 0.5).padding(.top, 10)
-                    DrawerView(model: model).padding(.top, 8)
+                    DrawerView(model: model).padding(.top, 8).transition(.opacity)
                 }
                 HandleView(model: model).padding(.top, 4)
             }
@@ -1371,7 +1416,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }.store(in: &subs)
 
-        Publishers.Merge3(model.$drawerOpen.map { _ in () }, model.$balances.map { _ in () }, model.$monthly.map { _ in () })
+        Publishers.Merge4(model.$drawerOpen.map { _ in () }, model.$balances.map { _ in () }, model.$monthly.map { _ in () },
+                          model.$extrasUpdated.map { _ in () })
             .receive(on: RunLoop.main).sink { [weak self] _ in
                 DispatchQueue.main.async {
                     guard let self else { return }

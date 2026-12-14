@@ -106,7 +106,8 @@ def neon(folder):
         return None
     price = float(load("config.json").get("neon_cu_price") or 0.106)   # Launch 档每 CU·小时美元价
     return {"id": "neon", "name": "Neon 本月", "amount": round(secs / 3600 * price, 2), "currency": "$",
-            "spend": True, "reset_epoch": _day_epoch(p.get("consumption_period_end"))}
+            "spend": True, "reset_epoch": _day_epoch(p.get("consumption_period_end")),
+            "start_epoch": _day_epoch(p.get("consumption_period_start"))}
 
 
 # ---------------- 按月给次数：本月剩余 ----------------
@@ -132,7 +133,7 @@ def firecrawl(folder):
     if d.get("planCredits") is None:
         return None
     return {"id": "firecrawl", "name": "Firecrawl", "left": d.get("remainingCredits"), "total": d["planCredits"],
-            "reset_epoch": _day_epoch(d.get("billingPeriodEnd"))}
+            "reset_epoch": _day_epoch(d.get("billingPeriodEnd")), "start_epoch": _day_epoch(d.get("billingPeriodStart"))}
 
 
 def serpapi(folder):
@@ -143,12 +144,112 @@ def serpapi(folder):
     total = d.get("searches_per_month")
     if not total:
         return None
+    reset = _day_epoch(d.get("plan_renewal_date"))
+    start = None
+    if reset:   # 续期日往前推一个自然月
+        r = datetime.datetime.fromtimestamp(reset)
+        y, m = (r.year, r.month - 1) if r.month > 1 else (r.year - 1, 12)
+        start = r.replace(year=y, month=m, day=min(r.day, 28)).timestamp()
     return {"id": "serpapi", "name": "SerpApi", "left": d.get("total_searches_left"), "total": total,
-            "reset_epoch": _day_epoch(d.get("plan_renewal_date"))}
+            "reset_epoch": reset, "start_epoch": start}
 
 
 BALANCES = [deepseek, tikhub, justoneapi, deepinfra, neon]
 MONTHLY = [tavily, firecrawl, serpapi]
+
+
+# ---------------- 历史与推算：还能撑几天 ----------------
+
+HISTORY = "balances_history.json"
+DAY = 86400
+
+
+def _remember(out):
+    """每次查完记一笔，保留 31 天。值：余额 / 已花 / 月额度剩余。"""
+    pts = load(HISTORY).get("points") or []
+    pt = {"t": out["updated"]}
+    for x in out["balances"] + out["monthly"]:
+        v = x.get("amount", x.get("left"))
+        if v is not None:
+            pt[x["id"]] = v
+    pts = [p for p in pts if p.get("t", 0) >= out["updated"] - 31 * DAY] + [pt]
+    save(HISTORY, {"points": pts})
+    return pts
+
+
+def _rate(pts, key, now_v, now_t, falling=True):
+    """每天变化多少。只看最近一次充值（或重置）之后、7 天以内的记录，跨度不到 6 小时不算。"""
+    ser = [(p["t"], p[key]) for p in pts if p.get(key) is not None]
+    start = 0
+    for i in range(1, len(ser)):
+        jumped = ser[i][1] > ser[i - 1][1] + 1e-9 if falling else ser[i][1] < ser[i - 1][1] - 1e-9
+        if jumped:
+            start = i
+    seg = [x for x in ser[start:] if now_t - x[0] <= 7 * DAY]
+    if not seg:
+        return None
+    t0, v0 = seg[0]
+    days = (now_t - t0) / DAY
+    if days < 0.25:
+        return None
+    d = (v0 - now_v) if falling else (now_v - v0)
+    return max(0.0, d / days)
+
+
+def _days(d):
+    if d < 1:
+        return "不到 1 天"
+    return "99+ 天" if d >= 99.5 else f"{round(d)} 天"
+
+
+def _derive(out, pts, cfg):
+    """给每一项加 caption（一句变化说明）、bar（0–1，细条长度）、soon（快用完）、sort（越小越靠前）。"""
+    now = out["updated"]
+    pct = float((cfg.get("alerts") or {}).get("monthly_pct") or 20)
+    for x in out["balances"]:
+        cur = x.get("currency", "")
+        if x.get("spend"):
+            s, e = x.get("start_epoch"), x.get("reset_epoch")
+            if s and e and now - s > 0.5 * DAY:
+                total_days, gone = (e - s) / DAY, (now - s) / DAY
+                proj = x["amount"] / gone * total_days
+                x.update(caption=f"月底约 {cur}{proj:.0f}", bar=min(1.0, gone / total_days), proj=round(proj, 2))
+            else:
+                x.update(caption="本期刚开始", bar=None)
+            x.update(soon=False, sort=500)
+            continue
+        r = _rate(pts, x["id"], x["amount"], now)
+        if r is None:
+            x.update(caption="攒数据中", bar=None, soon=False, sort=300)
+        elif r <= 0:
+            x.update(caption="最近没花", bar=1.0, soon=False, sort=400)
+        else:
+            left_days = x["amount"] / r
+            x.update(caption=f"约 {_days(left_days)}用完", rate=f"每天约 {cur}{r:.2f}", bar=min(1.0, left_days / 30),
+                     soon=left_days < 7, sort=left_days)
+    for x in out["monthly"]:
+        left, total = x["left"], x["total"]
+        s, e = x.get("start_epoch"), x.get("reset_epoch")
+        frac = left / total if total else 0
+        x["bar"] = frac
+        low = frac * 100 < pct
+        if s and e and e > now > s:
+            to_reset = (e - now) / DAY
+            used_rate = (total - left) / max(0.25, (now - s) / DAY)
+            run_out = left / used_rate if used_rate > 0 else None
+            if run_out is not None and run_out < to_reset:
+                x.update(caption=f"偏快 · {_days(run_out)}用完", soon=True, sort=run_out)
+            else:
+                x.update(caption=f"{_days(to_reset)}后重置", soon=low, sort=to_reset + 100 if not low else 0)
+        else:
+            r = _rate(pts, x["id"], left, now)
+            if r is None:
+                x.update(caption="攒数据中", soon=low, sort=0 if low else 300)
+            elif r <= 0:
+                x.update(caption="最近没用", soon=low, sort=0 if low else 400)
+            else:
+                d = left / r
+                x.update(caption=f"约 {_days(d)}用完", soon=low or d < 7, sort=d)
 
 
 def fetch(state, log=lambda *a: None, force=False):
@@ -173,5 +274,9 @@ def fetch(state, log=lambda *a: None, force=False):
                 r = old_by_id.get(fn.__name__)
             if r:
                 out[group].append(r)
+    try:
+        _derive(out, _remember(out), cfg)
+    except Exception as e:
+        log("balances: derive", e)
     save("balances.json", out)
     log("balances: ok", out)
