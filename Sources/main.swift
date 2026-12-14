@@ -79,6 +79,12 @@ enum Mode: String { case desktop, island, menubar }
 final class WidgetModel: ObservableObject {
     @Published var tiles: [Tile] = []
     var rings: [Ring] { tiles.flatMap { $0.rings } }
+    // 上面那排圆环的宽度：双环格 80、单环格 64，格间距 8，电量后面的分隔线再加 8.5。下拉按它定宽
+    var rowWidth: CGFloat {
+        let w = tiles.reduce(CGFloat(0)) { $0 + ($1.live.count == 2 ? 80 : 64) }
+            + CGFloat(max(0, tiles.count - 1)) * 8
+        return w + (tiles.contains { $0.id == "mac" } ? 8.5 : 0)
+    }
     var islandTiles: [Tile] { tiles.filter { $0.id != "mac" } }
     @Published var mode: Mode = .desktop
     @Published var balances: [Balance] = []
@@ -490,12 +496,8 @@ struct CardView: View {
 
 struct DrawerView: View {
     @ObservedObject var model: WidgetModel
-    // 上面那排圆环的宽度（格宽 64 / 80，间距 8），按它算几列，卡片不把小组件撑宽
-    var columns: Int {
-        let w = model.tiles.reduce(CGFloat(0)) { $0 + ($1.live.count == 2 ? 80 : 64) }
-            + CGFloat(max(0, model.tiles.count - 1)) * 8
-        return max(2, min(4, Int((w + 6) / 78)))
-    }
+    // 列数按上面那排圆环的宽度算
+    var columns: Int { max(2, min(4, Int((model.rowWidth + 6) / 78))) }
     var ago: String {
         guard model.extrasUpdated > 0 else { return "" }
         let m = Int(Date().timeIntervalSince1970 - model.extrasUpdated) / 60
@@ -513,6 +515,7 @@ struct DrawerView: View {
                 ForEach(model.cards) { CardView(c: $0) }
             }
         }
+        .frame(width: max(model.rowWidth, 160))   // 和圆环同宽、左右对齐；灵动岛里不会贴边
     }
 }
 
