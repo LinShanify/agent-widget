@@ -650,6 +650,18 @@ final class IslandState: ObservableObject {
         CGSize(width: max(rowSize.width + 36, collapsedSize.width),
                height: barHeight + rowSize.height + 18)
     }
+
+    var shape: UnevenRoundedRectangle {
+        let radius: CGFloat = expanded ? 26 : min(14, barHeight / 2)
+        return UnevenRoundedRectangle(bottomLeadingRadius: radius, bottomTrailingRadius: radius, style: .continuous)
+    }
+
+    // 屏幕坐标从左下起算，SwiftUI 的圆角路径从左上起算。
+    func contains(_ mouse: NSPoint, in rect: NSRect) -> Bool {
+        let point = CGPoint(x: mouse.x - rect.minX, y: rect.maxY - mouse.y)
+        let bounds = CGRect(origin: .zero, size: rect.size)
+        return bounds.contains(point) && shape.path(in: bounds).contains(point)
+    }
 }
 
 // 收起时的小圆环
@@ -721,8 +733,7 @@ struct IslandView: View {
 
     var body: some View {
         let size = st.expanded ? st.expandedSize : st.collapsedSize
-        let radius: CGFloat = st.expanded ? 26 : min(14, st.barHeight / 2)
-        let shape = UnevenRoundedRectangle(bottomLeadingRadius: radius, bottomTrailingRadius: radius, style: .continuous)
+        let shape = st.shape
         ZStack(alignment: .top) {
             shape.fill(Color.black)
             if st.expanded {
@@ -730,16 +741,14 @@ struct IslandView: View {
                     Color.clear.frame(height: st.barHeight)
                     PanelView(model: model).padding(.top, 4)
                 }
-                .transition(.opacity.combined(with: .scale(scale: 0.85, anchor: .top)))
             } else {
-                collapsed.transition(.opacity)
+                collapsed
             }
         }
         .frame(width: size.width, height: size.height)
         .clipShape(shape)
         .contextMenu { ModeMenuItems(model: model) }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .animation(.spring(response: 0.38, dampingFraction: 0.72), value: st.expanded)
     }
 
     @ViewBuilder var collapsed: some View {
@@ -946,8 +955,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let islandState = IslandState()
     var islandScreenID: UInt32?
     var islandHiddenForFullscreen = false
-    var collapseWork: DispatchWorkItem?
-    var shrinkGen = 0
     var trackingArea: NSTrackingArea?
     var statusItem: NSStatusItem!
     let popover = NSPopover()
@@ -1051,48 +1058,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         islandState.rowSize = measureRow()
         (islandState.miniWidth, islandState.sideWidth) = measureMini()
         if let r = islandRect(expanded: islandState.expanded) { island.setFrame(r, display: true) }
+        // 收起余额抽屉后，鼠标可能已经在新面板之外。
+        if islandState.expanded { updateIslandHover() }
     }
 
-    func expandIsland() {
-        collapseWork?.cancel(); collapseWork = nil
-        guard !islandState.expanded, !dragging else { return }
-        shrinkGen += 1
-        if let r = islandRect(expanded: true) { island.setFrame(r, display: true) }
-        DispatchQueue.main.async { self.islandState.expanded = true }
-    }
-
-    func scheduleCollapse() {
-        guard islandState.expanded, collapseWork == nil, !dragging else { return }
-        let w = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            self.collapseWork = nil
-            // 再确认一次鼠标确实不在上面
-            if NSMouseInRect(NSEvent.mouseLocation, self.island.frame, false) || self.dragging { return }
-            self.islandState.expanded = false
-            self.shrinkGen += 1
-            let gen = self.shrinkGen
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
-                guard gen == self.shrinkGen, !self.islandState.expanded, self.model.mode == .island,
-                      let r = self.islandRect(expanded: false) else { return }
-                self.island.setFrame(r, display: true)
-            }
-        }
-        collapseWork = w
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: w)
+    func updateIslandHover() {
+        guard model.mode == .island, island.isVisible, !islandHiddenForFullscreen, !dragging,
+              let current = islandRect(expanded: islandState.expanded) else { return }
+        // 只按当前形状判定，收起时同步缩小窗口，避免旧面板继续接收鼠标。
+        let inside = islandState.contains(NSEvent.mouseLocation, in: current)
+        guard inside != islandState.expanded, let target = islandRect(expanded: inside) else { return }
+        islandState.expanded = inside
+        island.setFrame(target, display: true)
     }
 
     func installTracking() {
         if let t = trackingArea { islandHost.removeTrackingArea(t) }
-        let t = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+        // 从圆角的透明部分滑进或滑出时，鼠标仍在矩形窗口内。
+        island.acceptsMouseMovedEvents = true
+        let t = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
                                owner: self, userInfo: nil)
         islandHost.addTrackingArea(t)
         trackingArea = t
     }
-    @objc(mouseEntered:) func mouseEntered(with event: NSEvent) {
-        // 系统偶尔会在鼠标不在上面时也发“进入”，再确认一次
-        if model.mode == .island, NSMouseInRect(NSEvent.mouseLocation, island.frame, false) { expandIsland() }
-    }
-    @objc(mouseExited:) func mouseExited(with event: NSEvent) { if model.mode == .island { scheduleCollapse() } }
+    @objc(mouseEntered:) func mouseEntered(with event: NSEvent) { updateIslandHover() }
+    @objc(mouseMoved:) func mouseMoved(with event: NSEvent) { updateIslandHover() }
+    @objc(mouseExited:) func mouseExited(with event: NSEvent) { updateIslandHover() }
 
     // 当前屏幕上有全屏应用（窗口盖住整块屏幕，菜单栏也藏起来了）
     func screenHasFullscreenApp(_ s: NSScreen) -> Bool {
@@ -1119,13 +1110,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let full = screenHasFullscreenApp(s)
         if full != islandHiddenForFullscreen {
             islandHiddenForFullscreen = full
-            if full { island.orderOut(nil) } else { layoutIsland(); island.orderFrontRegardless() }
+            if full {
+                island.orderOut(nil)
+                islandState.expanded = false
+            } else {
+                layoutIsland()
+                island.orderFrontRegardless()
+            }
         }
-        guard !full, !dragging else { return }
-        let inside = NSMouseInRect(NSEvent.mouseLocation, island.frame, false)
-        if inside && !islandState.expanded { expandIsland() }
-        if !inside && islandState.expanded { scheduleCollapse() }
-        if inside { collapseWork?.cancel(); collapseWork = nil }
+        updateIslandHover()
     }
 
     func showIsland() {
@@ -1142,7 +1135,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func hideIsland() {
         islandTimer?.invalidate(); islandTimer = nil
-        collapseWork?.cancel(); collapseWork = nil
         island.orderOut(nil)
         islandState.expanded = false
     }
@@ -1249,7 +1241,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func dragIsland(_ e: NSEvent) {
         guard let home = islandRect(expanded: islandState.expanded) else { return }
         dragging = true
-        collapseWork?.cancel(); collapseWork = nil
         island.performDrag(with: e)
         whenMouseUp { [weak self] in
             guard let self else { return }
@@ -1266,6 +1257,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.window.orderFront(nil)
                 self.model.mode = .desktop
                 self.savePrefs()
+            } else if !self.islandState.contains(NSEvent.mouseLocation, in: home) {
+                self.islandState.expanded = false
+                self.layoutIsland()
             } else if f.origin != home.origin {
                 // 没拖够：弹回去
                 NSAnimationContext.runAnimationGroup { ctx in
