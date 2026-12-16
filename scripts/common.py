@@ -1,5 +1,5 @@
 """采集脚本和查询脚本共用的读写工具。数据都放在 ~/.agent-widget/。"""
-import json, os, shutil, sys, tempfile
+import json, os, shutil, sys, tempfile, time
 
 DATA_DIR = os.path.expanduser("~/.agent-widget")
 ICLOUD_DIR = os.path.expanduser("~/Library/Mobile Documents/iCloud~dk~simonbs~Scriptable/Documents")
@@ -25,18 +25,25 @@ def save(name, obj):
     os.replace(tmp, os.path.join(DATA_DIR, name))
 
 
+HEARTBEAT = 900   # 数字没变也每 15 分钟传一次，手机据此知道电脑这边还活着
+
+
 def _strip(o):
+    """比较用：去掉每次都变、但不影响显示的内容；重置时间按分钟比（接口每次返回会差零点几秒）。"""
     if isinstance(o, dict):
-        return {k: _strip(v) for k, v in o.items() if k not in ("updated", "reset_in_seconds", "source")}
+        return {k: round(v / 60) if k in ("resets_at", "reset_epoch") and isinstance(v, (int, float)) else _strip(v)
+                for k, v in o.items() if k not in ("updated", "synced", "reset_in_seconds", "reset_time", "source")}
     return o
 
 
 def _write_if_changed(folder, combined):
-    target = os.path.join(folder, "agent-usage.json")
+    # Scriptable 文件夹里用单独的名字，只有电脑写：同一个文件两边都写会起冲突，手机就一直读到自己的旧副本
+    target = os.path.join(folder, "agent-usage-mac.json" if folder == ICLOUD_DIR else "agent-usage.json")
     try:
         with open(target) as f:
-            if _strip(json.load(f)) == _strip(combined):
-                return
+            old = json.load(f)
+        if _strip(old) == _strip(combined) and combined["synced"] - old.get("synced", 0) < HEARTBEAT:
+            return
     except Exception:
         pass
     fd, tmp = tempfile.mkstemp(dir=DATA_DIR)
@@ -60,7 +67,15 @@ def _push_script():
     fd, tmp = tempfile.mkstemp(dir=DATA_DIR)
     os.close(fd)
     try:
-        shutil.copyfile(src, tmp)
+        with open(src, encoding="utf-8") as f:
+            body = f.read()
+        if os.path.exists(dst):   # 保留 Scriptable 写在最前面三行的图标和颜色
+            with open(dst, encoding="utf-8") as f:
+                head = f.read().split("\n", 3)[:3]
+            if len(head) == 3 and head[0].startswith("// Variables used by Scriptable"):
+                body = "\n".join(head) + "\n" + body
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(body)
         shutil.move(tmp, dst)
     finally:
         if os.path.exists(tmp):
@@ -99,7 +114,7 @@ def sync_icloud():
     两台 Mac 都装了的话，只让一台传：另一台在 config.json 写 "phone_sync": false。"""
     if load("config.json").get("phone_sync") is False:
         return
-    combined = {"claude": load("claude.json"), "gemini": load("gemini.json"), "codex": load("codex.json"),
+    combined = {"synced": time.time(), "claude": load("claude.json"), "gemini": load("gemini.json"), "codex": load("codex.json"),
                 # 手机只需要知道哪家登录过期，不带次数和时间，免得每次都触发同步
                 "auth": {k: "expired" for k, v in load(AUTH).items() if v.get("expired")}}
     targets = []

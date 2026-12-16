@@ -1,5 +1,5 @@
 #!/bin/bash
-# 后台版：不装窗口，只在一台常开的 Mac 上每分钟查额度，经 iCloud 传给 iPhone。
+# 后台版：不装窗口，只在一台常开的 Mac 上每 5 分钟查额度，经 iCloud 传给 iPhone。
 # 用法：bash install-background.sh [登录过期时要记到的 Markdown 文件]
 # 另一台有窗口的 Mac 要在 ~/.agent-widget/config.json 加 "phone_sync": false，免得两台抢着写。
 set -e
@@ -30,11 +30,11 @@ cat > "$P" <<PL
   <key>ProgramArguments</key><array><string>$PY</string><string>$D/fetcher.py</string></array>
   <key>StandardErrorPath</key><string>$D/background.log</string>
   <key>RunAtLoad</key><true/>
-  <key>StartInterval</key><integer>60</integer>
+  <key>StartInterval</key><integer>300</integer>
 </dict></plist>
 PL
 launchctl bootout "gui/$(id -u)/$L" 2>/dev/null || true
 launchctl bootstrap "gui/$(id -u)" "$P"
-echo "装好了，每分钟查一次。平时没有日志，出错才写：$D/background.log"
+echo "装好了，每 5 分钟查一次。平时没有日志，出错才写：$D/background.log"
 echo "日志里出现 Operation not permitted，就到 系统设置 → 隐私与安全性 → 完全磁盘访问权限，加上："
 echo "  $PY"

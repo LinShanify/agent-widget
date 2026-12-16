@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""主动查询额度：桌面小组件每分钟调用一次。
+"""主动查询额度：桌面小组件每 5 分钟调用一次。
 这样你在 Claude 客户端或 Antigravity 编辑器里聊天，圆环也会跟着变。
 
 注意：两个接口都是非官方的（没有公开文档），随时可能失效。
@@ -19,9 +19,9 @@ from common import AUTH, DATA_DIR, NAMES, load, login_ok, review_note, save, syn
 import balances
 
 STATE = "fetcher_state.json"
-CLAUDE_INTERVAL = 120          # Claude 接口每 2 分钟最多查一次
-GEMINI_INTERVAL = 60           # 本地服务每分钟最多查一次
-CODEX_INTERVAL = 120           # ChatGPT 接口每 2 分钟最多查一次
+CLAUDE_INTERVAL = 290          # 每 5 分钟查一次；留 10 秒余量，免得定时器早一点点就跳过一轮
+GEMINI_INTERVAL = 290
+CODEX_INTERVAL = 290
 BACKOFF = 600                  # 出错（如 429 / 401）后等 10 分钟再试
 DEBUG = bool(os.environ.get("AGENT_WIDGET_DEBUG"))
 

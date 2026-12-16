@@ -3,32 +3,67 @@
 // 只放四个：Claude、Gemini、AG（Antigravity 里的 Claude / GPT）、Codex；外圈每周，内圈 5 小时
 // 用法见 README 的「iPhone 小组件」一节：在 Scriptable 里新建脚本，粘贴本文件全部内容 → 主屏幕添加 Scriptable 小组件 → 选这个脚本
 
-let data = {}
-try {
-  // 优先读文件书签 AgentWidget（iCloud 云盘/AgentWidget）
-  const lm = FileManager.local()
-  let path = null
-  try { path = lm.joinPath(lm.bookmarkedPath("AgentWidget"), "agent-usage.json") } catch (e) {}
-  let fm = lm
-  if (!path || !lm.fileExists(path)) {
-    fm = FileManager.iCloud()
-    path = fm.joinPath(fm.documentsDirectory(), "agent-usage.json")
-  }
-  if (fm.fileExists(path)) {
-    try { await fm.downloadFileFromiCloud(path) } catch (e) {}
-    data = JSON.parse(fm.readString(path) || "{}") || {}
-  }
-} catch (e) {}
-if (!data) data = {}
+// ===================== 读电脑同步的数据 =====================
+// iCloud 文件刚更新时，手机上可能还没下载好，小组件一次读不到很常见。
+// 所以多试几次；读到了就在手机本地存一份，读不到就用上次那份，不显示空白。
+const VERSION = "2026-12-16c"
+const localFM = FileManager.local()
+const cachePath = localFM.joinPath(localFM.documentsDirectory(), "agent-usage-cache.json")
+const problems = []
 
-// 小组件在后台可能读不到书签文件夹：在 App 里运行、读到数据时，顺手存一份到 Scriptable 自己的 iCloud 文件夹，
-// 小组件读不到书签时就读这份（电脑端如果能看到 Scriptable 文件夹，也会直接往这里写最新数据）
+function sleep(ms) { return new Promise(r => Timer.schedule(ms, false, r)) }
+// 这份数据是什么时候的：旧格式没有 synced，就看各家最后更新时间
+function stamp(d) { return (d && (d.synced || Math.max(0, ...["claude", "gemini", "codex"].map(k => (d[k] || {}).updated || 0)))) || 0 }
+function hasUsage(d) { return !!d && ["claude", "gemini", "codex"].some(k => Object.keys(d[k] || {}).length) }
+
+async function readSynced(fm, path, name) {
+  try {
+    // 下载最多等 6 秒：小组件在后台的时间很短，不能一直等
+    await Promise.race([fm.downloadFileFromiCloud(path).catch(e => problems.push(name + " 下载：" + e)), sleep(6000)])
+  } catch (e) { problems.push(name + " 下载：" + e) }
+  try {
+    const d = JSON.parse(fm.readString(path))
+    if (hasUsage(d)) return d
+    problems.push(name + " 内容是空的")
+  } catch (e) { problems.push(name + " 读取：" + e) }
+  return null
+}
+
+let cache = {}
+try { if (localFM.fileExists(cachePath)) cache = JSON.parse(localFM.readString(cachePath)) || {} } catch (e) {}
+
+// agent-usage-mac.json 只有电脑写，手机只读；agent-usage.json 是 Windows 版和旧版用的名字
+const places = []
 try {
-  if (!config.runsInWidget && Object.keys(data).length > 0) {
-    const cf = FileManager.iCloud()
-    cf.writeString(cf.joinPath(cf.documentsDirectory(), "agent-usage.json"), JSON.stringify(data))
+  const fm = FileManager.iCloud()
+  for (const n of ["agent-usage-mac.json", "agent-usage.json"]) {
+    const p = fm.joinPath(fm.documentsDirectory(), n)
+    if (n === "agent-usage-mac.json" || fm.fileExists(p)) places.push([fm, p, n])
   }
+} catch (e) { problems.push("iCloud：" + e) }
+try {   // 手动加过文件书签 AgentWidget（iCloud 云盘/AgentWidget）的，也试一下
+  if (localFM.bookmarkExists("AgentWidget")) places.push([localFM, localFM.joinPath(localFM.bookmarkedPath("AgentWidget"), "agent-usage.json"), "书签"])
 } catch (e) {}
+let data = null
+for (let i = 0; 2 > i && (!data || Date.now() / 1000 - stamp(data) > 1200); i++) {
+  if (i) await sleep(1000)
+  const got = (await Promise.all(places.map(p => readSynced(p[0], p[1], p[2])))).filter(Boolean)
+  data = got.sort((x, y) => stamp(y) - stamp(x))[0] || null   // 几份都读到，用最新的
+}
+const fresh = !!data
+if (!data || stamp(cache.data) > stamp(data)) data = cache.data || data || {}
+const ageMin = stamp(data) ? (Date.now() / 1000 - stamp(data)) / 60 : 0
+const firstRun = cache.version !== VERSION
+try { localFM.writeString(cachePath, JSON.stringify({ version: VERSION, data })) } catch (e) { problems.push("本地缓存：" + e) }
+// 换了新版本、在 App 里运行、没读到、或读到的太旧时，留一条记录，电脑上能看到原因
+if (firstRun || !config.runsInWidget || !fresh || ageMin > 40) {
+  try {
+    const fm = FileManager.iCloud()
+    fm.writeString(fm.joinPath(fm.documentsDirectory(), "agent-usage-phone-log.json"), JSON.stringify({
+      version: VERSION, ran: new Date().toString(), widget: config.runsInWidget, family: config.widgetFamily || "",
+      fresh, hasData: hasUsage(data), data: stamp(data), ageMin: Math.round(ageMin), claudeUsed: ((data.claude || {}).seven_day || {}).used_percentage, problems }))
+  } catch (e) {}
+}
 
 // ===================== 手机直连（不靠电脑） =====================
 // Codex ：在 App 里登录一次 ChatGPT，网页的访问令牌会存进这台手机的钥匙串（只在本机，不发到别处），
@@ -49,6 +84,7 @@ function loadPhone() {
   return {}
 }
 function savePhone(p) {
+  if (!Object.keys(p).length && !phoneFM.fileExists(phonePath)) return   // 没开手机直连就不留空文件
   try { phoneFM.writeString(phonePath, JSON.stringify(p)) } catch (e) {}
 }
 
@@ -484,7 +520,8 @@ function homeWidget(fam) {
   }
   // 平时没有底部文字；只在还没数据或手机直连过期时提示一行
   const hasData = ["claude", "gemini", "codex"].some(k => Object.keys(data[k] || {}).length)
-  const tip = phoneNotice || (hasData ? "" : "还没有数据：等电脑同步，或在 App 里开启手机直连")
+  const stale = ageMin > 60 ? "数据停在 " + (ageMin > 1440 ? Math.floor(ageMin / 1440) + " 天前" : Math.floor(ageMin / 60) + " 小时前") : ""
+  const tip = phoneNotice || (hasData ? stale : "还没有数据：打开一次 Scriptable，或检查电脑")
   if (tip && !small) { w.addSpacer(4); centered(w, tip, Font.mediumSystemFont(9), phoneNotice ? RED : DIM) }
   w.addSpacer()
   return w

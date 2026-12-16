@@ -122,9 +122,9 @@ final class WidgetModel: ObservableObject {
     init() {
         reload()
         timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.reload() }
-        // 每分钟主动查一次额度（fetcher.py 自己会控制各接口的查询频率）
+        // 每 5 分钟主动查一次额度（fetcher.py 自己会控制各接口的查询频率）
         runFetcher()
-        fetchTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in self?.runFetcher() }
+        fetchTimer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in self?.runFetcher() }
     }
 
     func runFetcher(force: Bool = false) {
