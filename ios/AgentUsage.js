@@ -6,7 +6,7 @@
 // ===================== 读电脑同步的数据 =====================
 // iCloud 文件刚更新时，手机上可能还没下载好，小组件一次读不到很常见。
 // 所以多试几次；读到了就在手机本地存一份，读不到就用上次那份，不显示空白。
-const VERSION = "2026-12-16d"
+const VERSION = "2026-12-16e"
 const localFM = FileManager.local()
 const cachePath = localFM.joinPath(localFM.documentsDirectory(), "agent-usage-cache.json")
 const problems = []
@@ -423,6 +423,8 @@ const tiles = (want.length ? want : ["claude", "gemini", "agclaude", "codex"]).m
   const f = !expired && t.five && t.five.pct != null ? t.five : null
   const w = !expired && t.week && t.week.pct != null ? t.week : null
   const live = [f, w].filter(Boolean)
+  // 5 小时额度满着时还没开始倒数：有的不给重置时间，有的一直报「5 小时后」，都写「满额」
+  const fiveText = f ? (f.pct >= 100 ? "满额" : countdown(f.reset)) : ""
   const lost = [t.five, t.week].some(x => x && x.lost)
   return {
     name: t.name, color: t.color, sym: t.sym, five: f, week: w, expired,
@@ -430,8 +432,8 @@ const tiles = (want.length ? want : ["claude", "gemini", "agclaude", "codex"]).m
     text: live.length === 2 ? `${Math.round(f.pct)} · ${Math.round(w.pct)}%` : live.length ? `${Math.round(live[0].pct)}%` : "—",
     label: live.length === 2 ? `${t.name} 5h·周` : live.length ? `${t.name} ${f ? "5h" : "周"}` : t.name,
     sub: expired ? "登录过期"
-      : live.length === 2 ? `${countdown(f.reset) || "—"} · ${countdown(w.reset) || "—"}`
-      : live.length ? countdown(live[0].reset)
+      : live.length === 2 ? `${fiveText || "—"} · ${countdown(w.reset) || "—"}`
+      : live.length ? (f ? fiveText : countdown(w.reset))
       : lost ? "没查到" : "",
   }
 })

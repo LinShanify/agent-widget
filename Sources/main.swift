@@ -166,6 +166,11 @@ final class WidgetModel: ObservableObject {
         return (nil, false)
     }
 
+    // 5 小时额度满着时还没开始倒数：有的不给重置时间，有的一直报「5 小时后」，都写「满额」
+    private func resetText(_ t: Double?, pct: Double?, fiveHour: Bool) -> String {
+        fiveHour && (pct ?? 0) >= 100 ? "满额" : countdown(t)
+    }
+
     private func countdown(_ t: Double?) -> String {
         guard let t else { return "" }
         let s = Int(t - Date().timeIntervalSince1970)
@@ -215,7 +220,8 @@ final class WidgetModel: ObservableObject {
         if loginExpired("claude") {
             return Ring(id: "c-\(key)", label: label, symbol: "asterisk", pct: nil, color: clay, sub: expiredText)
         }
-        return Ring(id: "c-\(key)", label: label, symbol: "asterisk", pct: pct, color: clay, sub: countdown(reset))
+        return Ring(id: "c-\(key)", label: label, symbol: "asterisk", pct: pct, color: clay,
+                    sub: resetText(reset, pct: pct, fiveHour: key == "five_hour"))
     }
 
     // Antigravity：quota 按桶 ID 存 remaining_fraction / reset_time / reset_in_seconds。
@@ -258,7 +264,8 @@ final class WidgetModel: ObservableObject {
             // 本地服务偶尔给出已经过去的重置时间，这时以剩余比例为准，只是不显示倒计时
             if let r = reset, r < Date().timeIntervalSince1970 { reset = nil }
         }
-        return Ring(id: id, label: label, symbol: symbol, pct: pct, color: color, sub: countdown(reset))
+        return Ring(id: id, label: label, symbol: symbol, pct: pct, color: color,
+                    sub: resetText(reset, pct: pct, fiveHour: id.hasSuffix("5h")))
     }
 
     // Codex（ChatGPT）：格式同 Claude；没有 codex.json 或该窗口不存在（免费账号可能只有一个窗口）就不显示
@@ -270,7 +277,7 @@ final class WidgetModel: ObservableObject {
         }
         let pct = remaining(used: used, reset: reset)
         return Ring(id: "x-\(key)", label: label, symbol: codeSymbol,
-                    pct: pct, color: codexSilver, sub: countdown(reset))
+                    pct: pct, color: codexSilver, sub: resetText(reset, pct: pct, fiveHour: key == "five_hour"))
     }
 
     // 显示哪几家：~/.agent-widget/config.json 写 {"show": ["mac", "claude", "codex"]} 可以手动指定（按写的顺序）；
