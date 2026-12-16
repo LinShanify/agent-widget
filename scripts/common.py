@@ -1,5 +1,5 @@
 """采集脚本和查询脚本共用的读写工具。数据都放在 ~/.agent-widget/。"""
-import json, os, shutil, sys, tempfile, time
+import json, os, shutil, sys, tempfile, time, urllib.request
 
 DATA_DIR = os.path.expanduser("~/.agent-widget")
 ICLOUD_DIR = os.path.expanduser("~/Library/Mobile Documents/iCloud~dk~simonbs~Scriptable/Documents")
@@ -42,7 +42,7 @@ def _write_if_changed(folder, combined):
     try:
         with open(target) as f:
             old = json.load(f)
-        if _strip(old) == _strip(combined) and combined["synced"] - old.get("synced", 0) < HEARTBEAT:
+        if _same_as_sent(old, combined):
             return
     except Exception:
         pass
@@ -54,6 +54,29 @@ def _write_if_changed(folder, combined):
     finally:
         if os.path.exists(tmp):
             os.remove(tmp)
+
+
+def _same_as_sent(old, combined):
+    return _strip(old) == _strip(combined) and combined["synced"] - old.get("synced", 0) < HEARTBEAT
+
+
+def _push_remote(combined):
+    """手机小组件在后台读 iCloud 常常来不及下载，所以再往自己的小接口放一份（worker/）。
+    ~/.agent-widget/remote.json 写了 url 和 write_token 才启用。只传百分比、重置时间和是否过期。"""
+    conf = load("remote.json")
+    if not conf.get("url") or not conf.get("write_token"):
+        return
+    slim = {"synced": combined["synced"], "auth": combined["auth"]}
+    for name, keys in (("claude", ("updated", "five_hour", "seven_day")), ("gemini", ("updated", "quota")),
+                       ("codex", ("updated", "five_hour", "weekly"))):
+        slim[name] = {k: combined[name][k] for k in keys if combined[name].get(k)}
+    if _same_as_sent(load("remote_sent.json"), slim):
+        return
+    # 不写 User-Agent 会被 Cloudflare 当成爬虫拦掉
+    req = urllib.request.Request(conf["url"], data=json.dumps(slim).encode(), method="PUT", headers={
+        "Authorization": "Bearer " + conf["write_token"], "Content-Type": "application/json", "User-Agent": "agent-widget"})
+    with urllib.request.urlopen(req, timeout=10):
+        save("remote_sent.json", slim)
 
 
 def _push_script():
@@ -117,6 +140,10 @@ def sync_icloud():
     combined = {"synced": time.time(), "claude": load("claude.json"), "gemini": load("gemini.json"), "codex": load("codex.json"),
                 # 手机只需要知道哪家登录过期，不带次数和时间，免得每次都触发同步
                 "auth": {k: "expired" for k, v in load(AUTH).items() if v.get("expired")}}
+    try:
+        _push_remote(combined)
+    except Exception as e:
+        print("remote:", e, file=sys.stderr)
     targets = []
     if os.path.isdir(ICLOUD_DIR):
         targets.append(ICLOUD_DIR)

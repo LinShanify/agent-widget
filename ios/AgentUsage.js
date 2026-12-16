@@ -6,7 +6,7 @@
 // ===================== 读电脑同步的数据 =====================
 // iCloud 文件刚更新时，手机上可能还没下载好，小组件一次读不到很常见。
 // 所以多试几次；读到了就在手机本地存一份，读不到就用上次那份，不显示空白。
-const VERSION = "2026-12-16c"
+const VERSION = "2026-12-16d"
 const localFM = FileManager.local()
 const cachePath = localFM.joinPath(localFM.documentsDirectory(), "agent-usage-cache.json")
 const problems = []
@@ -32,7 +32,41 @@ async function readSynced(fm, path, name) {
 let cache = {}
 try { if (localFM.fileExists(cachePath)) cache = JSON.parse(localFM.readString(cachePath)) || {} } catch (e) {}
 
-// agent-usage-mac.json 只有电脑写，手机只读；agent-usage.json 是 Windows 版和旧版用的名字
+// 先走网络：电脑把数据放在自己的小接口上（仓库的 worker/），小组件在后台也能马上取到，不用等 iCloud 下载。
+// 地址和读密钥由电脑放进 agent-usage-setup.json，第一次在 App 里运行时存进这台手机的钥匙串，随后删掉那个文件。
+const KEY_URL = "agentwidget.remote.url", KEY_READ = "agentwidget.remote.token"
+if (!config.runsInWidget) {
+  try {
+    const fm = FileManager.iCloud()
+    const p = fm.joinPath(fm.documentsDirectory(), "agent-usage-setup.json")
+    if (fm.fileExists(p)) {
+      await Promise.race([fm.downloadFileFromiCloud(p), sleep(10000)])
+      const c = JSON.parse(fm.readString(p))
+      if (c && c.url && c.token) {
+        Keychain.set(KEY_URL, c.url)
+        Keychain.set(KEY_READ, c.token)
+        fm.remove(p)
+      }
+    }
+  } catch (e) { problems.push("保存接口密钥：" + e) }
+}
+async function readRemote() {
+  if (!Keychain.contains(KEY_URL) || !Keychain.contains(KEY_READ)) { problems.push("还没有接口密钥"); return null }
+  try {
+    const r = new Request(Keychain.get(KEY_URL))
+    r.timeoutInterval = 8
+    r.headers = { Authorization: "Bearer " + Keychain.get(KEY_READ) }
+    const text = await r.loadString()
+    const code = r.response ? r.response.statusCode : 0
+    if (code !== 200) { problems.push("接口返回 " + code); return null }
+    const d = JSON.parse(text)
+    if (hasUsage(d)) return d
+    problems.push("接口里没有数据")
+  } catch (e) { problems.push("接口：" + e) }
+  return null
+}
+
+// 网络取不到、或取到的太旧，再读 iCloud。agent-usage-mac.json 只有电脑写，手机只读；agent-usage.json 是 Windows 版和旧版用的名字
 const places = []
 try {
   const fm = FileManager.iCloud()
@@ -44,24 +78,31 @@ try {
 try {   // 手动加过文件书签 AgentWidget（iCloud 云盘/AgentWidget）的，也试一下
   if (localFM.bookmarkExists("AgentWidget")) places.push([localFM, localFM.joinPath(localFM.bookmarkedPath("AgentWidget"), "agent-usage.json"), "书签"])
 } catch (e) {}
-let data = null
-for (let i = 0; 2 > i && (!data || Date.now() / 1000 - stamp(data) > 1200); i++) {
+let data = await readRemote()
+let from = data ? "接口" : ""
+for (let i = 0; 2 > i && (!data || Date.now() / 1000 - stamp(data) > 1800); i++) {
   if (i) await sleep(1000)
-  const got = (await Promise.all(places.map(p => readSynced(p[0], p[1], p[2])))).filter(Boolean)
-  data = got.sort((x, y) => stamp(y) - stamp(x))[0] || null   // 几份都读到，用最新的
+  const got = [data, ...(await Promise.all(places.map(p => readSynced(p[0], p[1], p[2]))))].filter(Boolean)
+  const best = got.sort((x, y) => stamp(y) - stamp(x))[0] || null   // 几份都读到，用最新的
+  if (best !== data) from = "iCloud"
+  data = best
 }
 const fresh = !!data
-if (!data || stamp(cache.data) > stamp(data)) data = cache.data || data || {}
+if (!data || stamp(cache.data) > stamp(data)) { data = cache.data || data || {}; from = "上次存的" }
 const ageMin = stamp(data) ? (Date.now() / 1000 - stamp(data)) / 60 : 0
-const firstRun = cache.version !== VERSION
-try { localFM.writeString(cachePath, JSON.stringify({ version: VERSION, data })) } catch (e) { problems.push("本地缓存：" + e) }
-// 换了新版本、在 App 里运行、没读到、或读到的太旧时，留一条记录，电脑上能看到原因
+// App 里和小组件里各算各的第一次，两边换新版后都会留一条记录
+const seen = cache.version === VERSION ? cache.seen || {} : {}
+const where = config.runsInWidget ? "widget" : "app"
+const firstRun = seen[where] !== from
+seen[where] = from
+try { localFM.writeString(cachePath, JSON.stringify({ version: VERSION, seen, data })) } catch (e) { problems.push("本地缓存：" + e) }
+// 换了新版本、数据来源变了、在 App 里运行、没读到、或读到的太旧时，留一条记录，电脑上能看到原因
 if (firstRun || !config.runsInWidget || !fresh || ageMin > 40) {
   try {
     const fm = FileManager.iCloud()
     fm.writeString(fm.joinPath(fm.documentsDirectory(), "agent-usage-phone-log.json"), JSON.stringify({
       version: VERSION, ran: new Date().toString(), widget: config.runsInWidget, family: config.widgetFamily || "",
-      fresh, hasData: hasUsage(data), data: stamp(data), ageMin: Math.round(ageMin), claudeUsed: ((data.claude || {}).seven_day || {}).used_percentage, problems }))
+      from, fresh, hasData: hasUsage(data), data: stamp(data), ageMin: Math.round(ageMin), claudeUsed: ((data.claude || {}).seven_day || {}).used_percentage, problems }))
   } catch (e) {}
 }
 

@@ -1,0 +1,9 @@
+name = "agent-usage"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+
+# 密钥用 `wrangler secret put` 设：READ_TOKEN（手机读）、WRITE_TOKEN（电脑写）
+
+[[kv_namespaces]]
+binding = "USAGE"
+id = "075ae2d8e83244839b5c0e00322fd9f3"

@@ -237,6 +237,17 @@ bash install-background.sh
 
 后面可以再跟一个 Markdown 文件的路径：哪家登录过期就在里面记一行，恢复后自动删掉。
 
+### 可选：走网络取数据，后台刷新更稳
+
+小组件在后台读 iCloud 时，新文件常常来不及下载，数字会慢半拍。有 Cloudflare 账号的话，可以放一个自己的小接口（`worker/`，免费档够用）：
+
+1. 在 `worker/` 里运行 `npx wrangler kv namespace create agent-usage`，把打印出的 id 换进 `wrangler.toml`，再运行 `npx wrangler deploy`。
+2. 想两个长的随机字符串，分别用 `npx wrangler secret put READ_TOKEN` 和 `npx wrangler secret put WRITE_TOKEN` 存进去。
+3. 负责传数据的那台电脑上新建 `~/.agent-widget/remote.json`：`{"url": "https://….workers.dev/usage", "write_token": "写密钥"}`。
+4. 在 Scriptable 的 iCloud 文件夹里放一个 `agent-usage-setup.json`：`{"url": "同一个地址", "token": "读密钥"}`，然后在手机上运行一次 AgentUsage。脚本把密钥存进手机钥匙串，并删掉这个文件。
+
+接口上只有各家剩余百分比、重置时间和是否登录过期，没有账号和密码。取不到时自动退回 iCloud。
+
 ### 要知道的几件事
 
 - 小组件多久刷新一次是 iPhone 系统决定的，一般十几分钟到半小时一次。**打开 Scriptable 运行一次 AgentUsage，会马上刷新**。
@@ -309,7 +320,7 @@ Claude Code 的登录令牌约 8 小时到期。Mac 版会在到期时自动让�
 
 ## 隐私和原理
 
-这个工具**不收集任何数据，也没有服务器**，所有东西都在你自己的设备上。电脑上读取的登录令牌只在内存里用一次，**不保存、不打印、不发给其他地方**。
+这个工具**不收集任何数据，也没有服务器**，所有东西都在你自己的设备上（自己开了上面的小接口时，额度数字会放到你自己的 Cloudflare 账号里）。电脑上读取的登录令牌只在内存里用一次，**不保存、不打印、不发给其他地方**。
 
 Mac 版在 Claude 令牌到期时，会让你装的官方命令行 `claude` 自己续一次登录；续期由官方程序完成，本工具不碰刷新令牌。Codex 的登录只读，从不刷新。
 
