@@ -1,5 +1,5 @@
 """采集脚本和查询脚本共用的读写工具。数据都放在 ~/.agent-widget/。"""
-import json, os, shutil, tempfile
+import json, os, shutil, sys, tempfile
 
 DATA_DIR = os.path.expanduser("~/.agent-widget")
 ICLOUD_DIR = os.path.expanduser("~/Library/Mobile Documents/iCloud~dk~simonbs~Scriptable/Documents")
@@ -42,7 +42,11 @@ def _write_if_changed(folder, combined):
     fd, tmp = tempfile.mkstemp(dir=DATA_DIR)
     with os.fdopen(fd, "w") as f:
         json.dump(combined, f)
-    shutil.move(tmp, target)
+    try:
+        shutil.move(tmp, target)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
 
 
 def _push_script():
@@ -55,19 +59,46 @@ def _push_script():
         return
     fd, tmp = tempfile.mkstemp(dir=DATA_DIR)
     os.close(fd)
-    shutil.copyfile(src, tmp)
-    shutil.move(tmp, dst)
+    try:
+        shutil.copyfile(src, tmp)
+        shutil.move(tmp, dst)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
 
 
 def login_ok(name):
     """查到有效数据了，去掉这家的「登录过期」标记。"""
     d = load(AUTH)
-    if d.pop(name, None) is not None:
-        save(AUTH, d)
+    old = d.pop(name, None)
+    if old is None:
+        return
+    if not old.get("expired") or review_note("recovered", NAMES.get(name, name)):
+        save(AUTH, d)   # 待办那行没删成功就先留着标记，下次再删
+
+
+NAMES = {"claude": "Claude", "codex": "Codex"}
+
+
+def review_note(action, *args):
+    """config.json 写了 review_file 才用：过期记一行，恢复删掉。成功或没启用返回 True。"""
+    path = load("config.json").get("review_file")
+    if not path:
+        return True
+    try:
+        import review_note as note
+        getattr(note, action)(path, *args)
+        return True
+    except Exception as e:
+        print("review_note:", e, file=sys.stderr)
+        return False
 
 
 def sync_icloud():
-    """同步一份到 iCloud 云盘，给 iPhone 小组件用。只在数据变化时写。"""
+    """同步一份到 iCloud 云盘，给 iPhone 小组件用。只在数据变化时写。
+    两台 Mac 都装了的话，只让一台传：另一台在 config.json 写 "phone_sync": false。"""
+    if load("config.json").get("phone_sync") is False:
+        return
     combined = {"claude": load("claude.json"), "gemini": load("gemini.json"), "codex": load("codex.json"),
                 # 手机只需要知道哪家登录过期，不带次数和时间，免得每次都触发同步
                 "auth": {k: "expired" for k, v in load(AUTH).items() if v.get("expired")}}
@@ -83,9 +114,9 @@ def sync_icloud():
     for folder in targets:
         try:
             _write_if_changed(folder, combined)
-        except Exception:
-            pass
+        except Exception as e:
+            print("sync:", e, file=sys.stderr)
     try:
         _push_script()
-    except Exception:
-        pass
+    except Exception as e:
+        print("push script:", e, file=sys.stderr)

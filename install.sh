@@ -14,7 +14,7 @@ bash build.sh
 
 echo "2/5 安装查询脚本…"
 mkdir -p "$HOME/.agent-widget"
-cp scripts/common.py scripts/collector.py scripts/fetcher.py scripts/balances.py ios/AgentUsage.js "$HOME/.agent-widget/"
+cp scripts/common.py scripts/collector.py scripts/fetcher.py scripts/balances.py scripts/review_note.py ios/AgentUsage.js "$HOME/.agent-widget/"
 chmod +x "$HOME/.agent-widget/collector.py" "$HOME/.agent-widget/fetcher.py"
 
 echo "3/5 配置状态栏（备用数据来源）…"

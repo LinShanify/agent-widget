@@ -15,7 +15,7 @@
 import datetime, json, os, re, shutil, socket, subprocess, sys, time, urllib.error, urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from common import AUTH, DATA_DIR, load, login_ok, save, sync_icloud
+from common import AUTH, DATA_DIR, NAMES, load, login_ok, review_note, save, sync_icloud
 import balances
 
 STATE = "fetcher_state.json"
@@ -51,7 +51,6 @@ def due(state, key, interval):
 
 # ---------------- 登录过期提醒 ----------------
 
-NAMES = {"claude": "Claude", "codex": "Codex"}
 HOW = {"claude": "在终端运行 claude auth login 重新登录", "codex": "打开一次 Codex，或在终端运行 codex login"}
 
 
@@ -85,6 +84,7 @@ def login_failed(name):
     e["fails"] = e.get("fails", 0) + 1
     if e["fails"] >= 2:
         e["expired"] = True
+        review_note("expired", NAMES[name], HOW[name])
         if now - e.get("notified", 0) >= 86400 and \
                 notify(f"{NAMES[name]} 登录过期", f"额度查不到了。{HOW[name]}。"):
             e["notified"] = now    # 没弹成功就不记，下次再试

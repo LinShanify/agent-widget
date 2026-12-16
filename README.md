@@ -223,6 +223,20 @@ iPhone 上的小组件有两种拿数据的方式，可以一起用：
 - **锁屏**：长按锁屏 → 自定 → 锁定屏幕 → 添加小组件 → Scriptable，同样选 AgentUsage。
   长方形显示四个，圆形显示第一个，日期那一行显示四个数字。数字取两个窗口里更低的那个。
 
+### 有一台常开的 Mac：让它负责给手机传
+
+平时用的电脑会合盖、断网，手机上的数字就停了。有一台常开的 Mac（登录同一个 Apple ID，也登录过 Claude Code、Codex，开着 Antigravity）的话，在那台上装后台版，没有窗口：
+
+```bash
+bash install-background.sh
+```
+
+然后在平时用的那台电脑的 `~/.agent-widget/config.json` 里加 `"phone_sync": false`，它就只管自己的小组件，不再往手机传。
+
+手机收不到数据的话，看 `~/.agent-widget/background.log`：出现 `Operation not permitted`，是后台脚本没有写 iCloud 的权限。到 **系统设置 → 隐私与安全性 → 完全磁盘访问权限** 加上安装时最后打印的那个 Python。
+
+后面可以再跟一个 Markdown 文件的路径：哪家登录过期就在里面记一行，恢复后自动删掉。
+
 ### 要知道的几件事
 
 - 小组件多久刷新一次是 iPhone 系统决定的，一般十几分钟到半小时一次。**打开 Scriptable 运行一次 AgentUsage，会马上刷新**。
