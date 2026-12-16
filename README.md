@@ -184,7 +184,11 @@ iPhone 上的小组件有两种拿数据的方式，可以一起用：
 
 两种方式都开了的话，哪边的数据更新就显示哪边的。
 
+固定显示四个：Claude、Gemini、AG（Antigravity 里的 Claude / GPT）、Codex。外圈是每周，内圈是 5 小时；账号没有的窗口不画。某家登录过期会标红字「登录过期」。
+
 ### 第 1 步：装 Scriptable 和脚本
+
+**有 Mac 的**：iPhone 装好 **Scriptable** 并打开一次，开着 iCloud。Mac 会自动把 **AgentUsage** 脚本和数据放进 Scriptable 的 iCloud 文件夹，第 2 步也不用做，直接到第 3 步。Mac 上看不到脚本同步过去的，按下面手动装：
 
 1. iPhone 上安装免费的 **Scriptable** 应用（App Store 里搜 Scriptable）。
 2. 在 iPhone 浏览器里打开本项目的 [`ios/AgentUsage.js`](ios/AgentUsage.js)，点右上角的 **Raw**，全选、复制。
@@ -217,27 +221,7 @@ iPhone 上的小组件有两种拿数据的方式，可以一起用：
 
 - **主屏幕**：长按主屏幕空白处 → 左上角“编辑” → 添加小组件 → 找到 **Scriptable** → 选**中号** → 添加。然后长按这个小组件 → **编辑小组件** → Script 选 **AgentUsage**。
 - **锁屏**：长按锁屏 → 自定 → 锁定屏幕 → 添加小组件 → Scriptable，同样选 AgentUsage。
-  长方形显示 4 个额度，圆形显示 1 个，日期那一行显示一句欢迎语。
-
-### 改欢迎语
-
-中号小组件底部那一行、锁屏日期那一行的文字都可以改成你喜欢的话。
-
-1. 在 Scriptable 里，点 AgentUsage 卡片右上角的 **···**，进入编辑（直接点卡片是运行，不是编辑）。
-2. 在最上面找到 **欢迎语** 那一段，长这样：
-   ```js
-   const GREETINGS = {
-     claude: { medium: "今天上班辛苦了，要不要泡一下脚？", lock: "✳ 上班辛苦了，泡个脚？" },
-     gemini: { medium: "恭迎神临", lock: "✦ 恭迎神临" },
-     codex:  { medium: "代码交给我", lock: "◈ 代码交给我" },
-   }
-   ```
-   - `medium` 是中号小组件底部那句，`lock` 是锁屏日期那一行（锁屏地方小，尽量短；几句每小时轮换一次）。
-   - **只改引号里面的字**。引号要用英文的 `"`，每行末尾的逗号不要删。
-   - 不想要哪句，把引号里清空就行，比如 `medium: ""`。
-3. 改完点左上角 **✕** 退出，会自动保存。运行一次看看效果。
-
-> 以后用新版本的脚本覆盖时，改过的欢迎语会被换回默认的，记得先把自己的句子存一份。
+  长方形显示四个，圆形显示第一个，日期那一行显示四个数字。数字取两个窗口里更低的那个。
 
 ### 要知道的几件事
 
@@ -265,9 +249,9 @@ echo '{"show": ["mac", "claude", "codex"]}' > ~/.agent-widget/config.json
 
 几秒后生效。想恢复自动，把 `.agent-widget` 文件夹里的 `config.json` 删掉就行。
 
-**iPhone**：长按小组件 → **编辑小组件** → **Parameter** 一栏填名字，用空格隔开，比如 `iphone claude codex`，或者只填 `codex`。清空就恢复自动。
+**iPhone**：长按小组件 → **编辑小组件** → **Parameter** 一栏填名字，用空格隔开，比如 `codex claude`，或者只填 `codex`。清空就是四个全放。
 
-能填的名字：`claude`、`gemini`、`agclaude`（Antigravity 里的 Claude，仅 Mac）、`codex`，以及电量（Mac 填 `mac`，Windows 填 `pc`，iPhone 填 `iphone`）。
+能填的名字：`claude`、`gemini`、`agclaude`（Antigravity 里的 Claude，Mac 和 iPhone）、`codex`，以及电量（Mac 填 `mac`，Windows 填 `pc`；iPhone 版不放电量）。
 
 ---
 
@@ -290,7 +274,9 @@ echo '{"show": ["mac", "claude", "codex"]}' > ~/.agent-widget/config.json
 
 **Claude 圆环很久不动了**
 
-Claude Code 的登录会隔一段时间过期。在终端里打开一次 `claude`，登录会自动续上，圆环一两分钟内就恢复。Codex 同理，打开一次 Codex 就行。
+Claude Code 的登录令牌约 8 小时到期。Mac 版会在到期时自动让命令行版 `claude` 跑一次 `/usage` 续上（本地命令，不耗额度），不用管它。
+
+真的续不上时（比如登录被注销），圆环显示「—」，下面标红字「登录过期」，同时弹一条 Mac 通知，之后每天提醒一次。Claude 在终端运行 `claude auth login`，Codex 打开一次 Codex 就恢复。
 
 **多久更新一次？**
 
@@ -308,7 +294,9 @@ Claude 和 Codex 最多每 2 分钟查一次（太频繁会被限制），Gemini
 
 ## 隐私和原理
 
-这个工具**不收集任何数据，也没有服务器**，所有东西都在你自己的设备上。电脑上读取的登录令牌只在内存里用一次，**不保存、不打印、不发给其他地方，也不会修改或刷新你的登录**。
+这个工具**不收集任何数据，也没有服务器**，所有东西都在你自己的设备上。电脑上读取的登录令牌只在内存里用一次，**不保存、不打印、不发给其他地方**。
+
+Mac 版在 Claude 令牌到期时，会让你装的官方命令行 `claude` 自己续一次登录；续期由官方程序完成，本工具不碰刷新令牌。Codex 的登录只读，从不刷新。
 
 | | Mac | Windows | 查询地址 |
 | --- | --- | --- | --- |

@@ -4,7 +4,7 @@
 import json, os, subprocess, sys, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from common import DATA_DIR, load, save, sync_icloud
+from common import DATA_DIR, load, login_ok, save, sync_icloud
 
 kind = sys.argv[1] if len(sys.argv) > 1 else "claude"
 raw = sys.stdin.read()
@@ -21,6 +21,7 @@ try:
     if kind == "claude":
         rl = p.get("rate_limits") or {}
         if rl:
+            login_ok("claude")
             old = load("claude.json")
             save("claude.json", {
                 "updated": now, "source": "statusline", "model": model or old.get("model"),

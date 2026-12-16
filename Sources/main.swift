@@ -72,6 +72,8 @@ let codexSilver = Color(red: 0.86, green: 0.88, blue: 0.92)  // ChatGPT 黑白�
 let codeSymbol = "chevron.left.forwardslash.chevron.right"
 let appleGreen = Color(red: 0.19, green: 0.82, blue: 0.35)
 let lowRed = Color(red: 1.0, green: 0.27, blue: 0.23)
+let expiredText = "登录过期"
+let lostText = "没查到"
 
 // 显示方式：桌面小组件 / 灵动岛 / 只用菜单栏（菜单栏图标三种方式下都在）
 enum Mode: String { case desktop, island, menubar }
@@ -167,7 +169,7 @@ final class WidgetModel: ObservableObject {
     private func countdown(_ t: Double?) -> String {
         guard let t else { return "" }
         let s = Int(t - Date().timeIntervalSince1970)
-        if s <= 0 { return "已重置" }
+        if s <= 0 { return s < -600 ? lostText : "已重置" }
         let h = s / 3600, m = (s % 3600) / 60
         if h >= 24 { return "\(h / 24)天\(h % 24)时后" }
         if h > 0 { return "\(h)时\(m)分后" }
@@ -189,13 +191,29 @@ final class WidgetModel: ObservableObject {
         return f.date(from: s)?.timeIntervalSince1970
     }
 
+    // 登录过期由 fetcher 判断，写在 auth.json；过期期间不显示旧数字
+    private func loginExpired(_ name: String) -> Bool {
+        ((readJSON("auth.json")?[name] as? [String: Any])?["expired"] as? Bool) ?? false
+    }
+
+    // 刚过重置时间先当 100%，等下一次查询；过了 10 分钟还没查到新数据，说明查询断了，显示「—」，不猜
+    private func remaining(used: Double, reset: Double?) -> Double? {
+        guard let reset else { return max(0, 100 - used) }
+        let late = Date().timeIntervalSince1970 - reset
+        if late > 600 { return nil }
+        return late > 0 ? 100 : max(0, 100 - used)
+    }
+
     // Claude：used_percentage + resets_at（Unix 秒）
     private func claudeRing(_ key: String, label: String) -> Ring {
         let w = (readJSON("claude.json")?[key]) as? [String: Any]
         let reset = num(w?["resets_at"])
         var pct: Double? = nil
         if let used = num(w?["used_percentage"]) {
-            pct = (reset ?? .infinity) < Date().timeIntervalSince1970 ? 100 : max(0, 100 - used)
+            pct = remaining(used: used, reset: reset)
+        }
+        if loginExpired("claude") {
+            return Ring(id: "c-\(key)", label: label, symbol: "asterisk", pct: nil, color: clay, sub: expiredText)
         }
         return Ring(id: "c-\(key)", label: label, symbol: "asterisk", pct: pct, color: clay, sub: countdown(reset))
     }
@@ -247,7 +265,10 @@ final class WidgetModel: ObservableObject {
     private func codexRing(_ key: String, label: String) -> Ring? {
         guard let w = (readJSON("codex.json")?[key]) as? [String: Any], let used = num(w["used_percentage"]) else { return nil }
         let reset = num(w["resets_at"])
-        let pct = (reset ?? .infinity) < Date().timeIntervalSince1970 ? 100 : max(0, 100 - used)
+        if loginExpired("codex") {
+            return Ring(id: "x-\(key)", label: label, symbol: codeSymbol, pct: nil, color: codexSilver, sub: expiredText)
+        }
+        let pct = remaining(used: used, reset: reset)
         return Ring(id: "x-\(key)", label: label, symbol: codeSymbol,
                     pct: pct, color: codexSilver, sub: countdown(reset))
     }
@@ -275,7 +296,8 @@ final class WidgetModel: ObservableObject {
         var showMac = want.contains("mac")
         if order.isEmpty && !showMac {
             showMac = true
-            order = all.filter { !(groups[$0]?.live.isEmpty ?? true) }
+            // 登录过期、查询断了的那家也要留着，不然看不到提示
+            order = all.filter { k in groups[k]?.rings.contains { $0.pct != nil || $0.sub == expiredText || $0.sub == lostText } ?? false }
             if order.isEmpty { order = all }
         }
         tiles = (showMac ? [mac] : []) + order.compactMap { groups[$0] }
@@ -341,8 +363,8 @@ struct RingView: View {
                 .foregroundStyle(.white.opacity(0.62))
                 .lineLimit(1)
             Text(r.sub)
-                .font(.system(size: 9))
-                .foregroundStyle(.white.opacity(0.42))
+                .font(.system(size: 9, weight: r.sub == expiredText ? .semibold : .regular))
+                .foregroundStyle(r.sub == expiredText ? lowRed : .white.opacity(0.42))
                 .lineLimit(1)
                 .frame(height: 11)
         }
@@ -429,7 +451,8 @@ struct TileView: View {
         } else if let r = live.first {
             RingView(r: r)
         } else {
-            RingView(r: Ring(id: t.id, label: t.label, symbol: t.symbol, pct: nil, color: t.color, sub: ""))
+            RingView(r: Ring(id: t.id, label: t.label, symbol: t.symbol, pct: nil, color: t.color,
+                             sub: t.week?.sub ?? t.five?.sub ?? ""))
         }
     }
 }
@@ -709,10 +732,11 @@ struct MiniTileView: View {
             } else {
                 MiniRing(r: live.first ?? Ring(id: t.id, label: t.label, symbol: t.symbol, pct: nil, color: t.color, sub: ""))
             }
-            Text(low.map { "\(Int($0.rounded()))" } ?? "—")
+            let expired = t.rings.contains { $0.sub == expiredText }
+            Text(expired ? "过期" : low.map { "\(Int($0.rounded()))" } ?? "—")
                 .font(.system(size: 12, weight: .semibold, design: .rounded))
                 .monospacedDigit()
-                .foregroundStyle((low ?? 100) <= 20 ? lowRed : .white)
+                .foregroundStyle(expired || (low ?? 100) <= 20 ? lowRed : .white)
                 .fixedSize()
         }
     }
@@ -1284,7 +1308,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let t = r?.pct.map { " \(Int($0.rounded()))%" } ?? " —"
         b.attributedTitle = NSAttributedString(string: t, attributes: [
             .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)])
-        b.toolTip = r.map { "\($0.label) 剩余" + ($0.sub.isEmpty ? "" : "，\($0.sub)重置") }
+        b.toolTip = r.map { "\($0.label) 剩余" + ($0.sub.isEmpty ? "" : $0.sub.hasSuffix("后") ? "，\($0.sub)重置" : "，\($0.sub)") }
     }
 
     func statusMenu() -> NSMenu {

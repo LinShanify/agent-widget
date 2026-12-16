@@ -12,10 +12,10 @@
   Codex ：读取 Codex 的登录信息（~/.codex/auth.json，或钥匙串里的 "Codex Auth"），
           查询 chatgpt.com/backend-api/wham/usage。只读不写，不刷新令牌（刷新会让 Codex 自己的令牌失效）。
 """
-import datetime, json, os, re, subprocess, sys, time, urllib.error, urllib.request
+import datetime, json, os, re, shutil, socket, subprocess, sys, time, urllib.error, urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from common import load, save, sync_icloud
+from common import AUTH, DATA_DIR, load, login_ok, save, sync_icloud
 import balances
 
 STATE = "fetcher_state.json"
@@ -49,28 +49,125 @@ def due(state, key, interval):
     return time.time() >= state.get(key + "_next", 0) and time.time() - state.get(key + "_last", 0) >= interval
 
 
+# ---------------- 登录过期提醒 ----------------
+
+NAMES = {"claude": "Claude", "codex": "Codex"}
+HOW = {"claude": "在终端运行 claude auth login 重新登录", "codex": "打开一次 Codex，或在终端运行 codex login"}
+
+
+def online(host):
+    try:
+        socket.create_connection((host, 443), timeout=5).close()
+        return True
+    except OSError:
+        return False
+
+
+def notify(title, text):
+    """弹一条 Mac 通知，成功返回 True。文字走参数，不拼进脚本。"""
+    if sys.platform != "darwin":
+        return False
+    try:
+        r = subprocess.run(["/usr/bin/osascript", "-e", "on run argv", "-e",
+                        "display notification (item 2 of argv) with title (item 1 of argv)", "-e", "end run",
+                        title, text], capture_output=True, timeout=10)
+        return r.returncode == 0
+    except Exception as e:
+        log("notify:", e)
+        return False
+
+
+def login_failed(name):
+    """连续两次失败（隔 10 分钟）才算过期，免得偶发错误误报；过期期间每天提醒一次。"""
+    d = load(AUTH)
+    now = time.time()
+    e = d.setdefault(name, {"since": now, "fails": 0})
+    e["fails"] = e.get("fails", 0) + 1
+    if e["fails"] >= 2:
+        e["expired"] = True
+        if now - e.get("notified", 0) >= 86400 and \
+                notify(f"{NAMES[name]} 登录过期", f"额度查不到了。{HOW[name]}。"):
+            e["notified"] = now    # 没弹成功就不记，下次再试
+    save(AUTH, d)
+    log(f"{name}: login failed x{e['fails']}")
+
+
 # ---------------- Claude ----------------
 
-def claude_token():
-    try:
+def claude_login():
+    """读 Claude Code 的登录信息，返回 (访问令牌, 到期时间)；没登录返回 (None, None)。
+    钥匙串锁着、超时、拒绝访问时抛异常：那是读不到，不是登录过期。"""
+    def parse(blob):
+        d = json.loads(blob).get("claudeAiOauth") or {}
+        exp = d.get("expiresAt")
+        return d.get("accessToken") or None, exp / 1000 if isinstance(exp, (int, float)) else None
+    if sys.platform == "darwin":
         out = subprocess.run(["security", "find-generic-password", "-s", "Claude Code-credentials", "-w"],
                              capture_output=True, text=True, timeout=10)
         if out.returncode == 0:
-            return (json.loads(out.stdout).get("claudeAiOauth") or {}).get("accessToken") or None
-    except Exception:
-        pass
+            return parse(out.stdout)
+        if out.returncode != 44:   # 44 = 钥匙串里没有这一条
+            raise RuntimeError(f"security exit {out.returncode}")
     try:   # Linux / 旧版本会存成文件
         with open(os.path.expanduser("~/.claude/.credentials.json")) as f:
-            return (json.load(f).get("claudeAiOauth") or {}).get("accessToken") or None
-    except Exception:
-        return None
+            return parse(f.read())
+    except FileNotFoundError:
+        return None, None
 
 
-def fetch_claude(state):
-    token = claude_token()
+def claude_bin():
+    """小组件由 launchd 启动，PATH 里没有 Homebrew，所以要自己找 claude。"""
+    path = os.pathsep.join([os.path.expanduser("~/.local/bin"), "/opt/homebrew/bin", "/usr/local/bin",
+                            os.environ.get("PATH", "/usr/bin:/bin")])
+    return shutil.which("claude", path=path), path
+
+
+def renew_claude_login():
+    """令牌约 8 小时到期，只有命令行版 Claude Code 会续；只用桌面版时没人续，额度就停更。
+    这里让官方命令行跑一次 /usage：它是本地命令，不调用模型、不耗额度，顺带把令牌续上。
+    续期全由官方程序完成，本脚本不碰刷新令牌。"""
+    exe, path = claude_bin()
+    if not exe:
+        log("claude: no cli, cannot renew")
+        return
+    # 去掉可能指向别的账号或 API key 的变量，保证续的就是钥匙串里这一个登录
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ANTHROPIC"))}
+    try:
+        r = subprocess.run([exe, "-p", "/usage", "--no-session-persistence", "--strict-mcp-config",
+                            "--setting-sources", ""],
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
+                           cwd=DATA_DIR, env={**env, "PATH": path})
+        log("claude: renew exit", r.returncode)
+    except Exception as e:
+        log("claude: renew", e)
+
+
+def fetch_claude(state, retried=False):
+    try:
+        token, expires = claude_login()
+    except Exception as e:
+        log("claude: cannot read login", e)
+        return
     if not token:
         log("claude: no token")
+        if load("claude.json"):    # 以前查到过、现在没有登录信息，才算掉了登录
+            state["claude_next"] = time.time() + BACKOFF
+            login_failed("claude")
         return
+    if expires and expires < time.time() + 60:
+        renew_claude_login()
+        retried = True
+        try:
+            token, expires = claude_login()
+        except Exception as e:
+            log("claude: cannot read login", e)
+            return
+        if not token or (expires and expires < time.time()):
+            log("claude: still expired")   # 没续上就别拿过期令牌去查，会被限流（429）
+            state["claude_next"] = time.time() + BACKOFF
+            if online("api.anthropic.com"):   # 断网也会续不上，不算过期
+                login_failed("claude")
+            return
     req = urllib.request.Request("https://api.anthropic.com/api/oauth/usage", headers={
         "Authorization": f"Bearer {token}",
         "anthropic-beta": "oauth-2025-04-20",
@@ -81,12 +178,19 @@ def fetch_claude(state):
         with urllib.request.urlopen(req, timeout=10) as r:
             data = json.load(r)
     except urllib.error.HTTPError as e:
-        log("claude: http", e.code)   # 401 = 令牌过期，打开一次 Claude Code 就会续上
+        log("claude: http", e.code)
+        if e.code == 401:
+            if not retried:        # 本地看没到期、服务器却不认：续一次再查一遍
+                renew_claude_login()
+                state.pop("claude_next", None)
+                return fetch_claude(state, retried=True)
+            login_failed("claude")
         state["claude_next"] = time.time() + BACKOFF
         return
     except Exception as e:
         log("claude:", e)
         return
+    login_ok("claude")
 
     def win(w):
         if not isinstance(w, dict) or w.get("utilization") is None:
@@ -342,6 +446,9 @@ def fetch_codex(state):
     auth = codex_auth()
     if not auth:
         log("codex: not logged in")
+        if load("codex.json"):
+            state["codex_next"] = time.time() + BACKOFF
+            login_failed("codex")
         return
     token, account = auth
     headers = {"Authorization": f"Bearer {token}", "User-Agent": "codex-cli", "Accept": "application/json"}
@@ -355,10 +462,13 @@ def fetch_codex(state):
     except urllib.error.HTTPError as e:
         log("codex: http", e.code)    # 401 = 令牌过期，打开一次 Codex 就会续上
         state["codex_next"] = time.time() + BACKOFF
+        if e.code == 401:
+            login_failed("codex")
         return
     except Exception as e:
         log("codex:", e)
         return
+    login_ok("codex")
     if DEBUG:   # 调试用：保存原始返回（不含令牌），方便排查接口变化
         save("codex_last_payload.json", data)
     windows = parse_codex(data)
