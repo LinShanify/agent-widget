@@ -62,7 +62,7 @@ iPhone 版的 Claude 和 Codex 也可以**不用电脑，手机自己查**。
 
 - **Claude**：需要 Claude **Pro 或 Max 订阅**，并且在 **Claude Code** 里登录过一次（在终端里输入 `claude`，按提示登录）。
   Claude 网页版、桌面版和 Claude Code 用的是同一份额度，所以在哪里聊天都会算进去。
-- **Gemini**：需要安装并登录 **Antigravity 应用**，而且**用的时候 Antigravity 要开着**（数据是从它那里读的）。
+- **Gemini**：需要安装并登录 **Antigravity 应用**，用的时候开着（数据是从它那里读的）。Mac 上装了并登录过 Antigravity 命令行版 `agy` 的话，**应用不开也能查**（查额度不消耗额度）。
 - **Codex（ChatGPT）**：需要用 **ChatGPT 账号**登录过 Codex，免费账号也可以。推荐用命令行版：装好后在终端里运行 `codex login`，按提示登录。
   🧪 **实验功能**：作者还没用真实账号测过 Codex 的额度。如果圆环一直不出现或数字不对，请按「常见问题」里的方法导出日志，发到 GitHub Issues。
 
@@ -328,7 +328,7 @@ Mac 版在 Claude 令牌到期时，会让你装的官方命令行 `claude` 自�
 | --- | --- | --- | --- |
 | Claude | 钥匙串里的 “Claude Code-credentials” | `%USERPROFILE%\.claude\.credentials.json` | Anthropic 官方 `api.anthropic.com` |
 | Codex | `~/.codex/auth.json` 或钥匙串里的 “Codex Auth” | `%USERPROFILE%\.codex\auth.json` 或凭据管理器 | OpenAI 官方 `chatgpt.com` |
-| Gemini | Antigravity 开在本机的服务 | 同左 | 只连 `127.0.0.1`（你自己的电脑），不对外发请求 |
+| Gemini | Antigravity 开在本机的服务 | 同左 | 只连 `127.0.0.1`（你自己的电脑）；Mac 上应用没开时，由官方命令行 `agy` 自己去查 |
 
 - 查到的额度存在 `.agent-widget` 文件夹里（Mac 在 `~/.agent-widget`，Windows 在 `%USERPROFILE%\.agent-widget`），并同步一份到 iCloud 云盘的 `AgentWidget` 文件夹给 iPhone 用。
 - **iPhone 手机直连**：

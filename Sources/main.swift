@@ -264,6 +264,10 @@ final class WidgetModel: ObservableObject {
             // 本地服务偶尔给出已经过去的重置时间，这时以剩余比例为准，只是不显示倒计时
             if let r = reset, r < Date().timeIntervalSince1970 { reset = nil }
         }
+        // 每 5 分钟查一次；半小时没有新数据说明查询断了，不把旧数字当成现在的
+        if pct != nil && Date().timeIntervalSince1970 - updated > 1800 {
+            return Ring(id: id, label: label, symbol: symbol, pct: nil, color: color, sub: lostText)
+        }
         return Ring(id: id, label: label, symbol: symbol, pct: pct, color: color,
                     sub: resetText(reset, pct: pct, fiveHour: id.hasSuffix("5h")))
     }

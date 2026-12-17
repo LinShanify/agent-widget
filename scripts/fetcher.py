@@ -8,7 +8,7 @@
   Claude：读取 Claude Code 存在钥匙串里的登录令牌，查询 api.anthropic.com/api/oauth/usage。
           令牌只在内存里用一次，不写盘、不打印。
   Gemini：找到本机正在运行的 Antigravity 语言服务进程，向 127.0.0.1 上的本地端口查询额度。
-          不对外发请求。
+          Antigravity 没开时，改用官方命令行 agy 的 /usage 查：不开对话，不耗额度。
   Codex ：读取 Codex 的登录信息（~/.codex/auth.json，或钥匙串里的 "Codex Auth"），
           查询 chatgpt.com/backend-api/wham/usage。只读不写，不刷新令牌（刷新会让 Codex 自己的令牌失效）。
 """
@@ -327,7 +327,7 @@ def parse_summary(data):
     for g in ((data or {}).get("response") or {}).get("groups") or []:
         for b in g.get("buckets") or []:
             bid = b.get("bucketId") or b.get("bucket_id")
-            if not bid:
+            if not bid or b.get("disabled"):   # 周额度用完后 5 小时那项停用，带的是旧比例
                 continue
             reset = b.get("resetTime") or b.get("reset_time") or ""
             frac = b.get("remainingFraction", b.get("remaining_fraction"))
@@ -346,6 +346,38 @@ def parse_summary(data):
 def try_conn(conn):
     data = post_local(conn["port"], conn["tls"], conn["token"], "RetrieveUserQuotaSummary")
     return parse_summary(data)
+
+
+def find_agy():
+    # 小组件由系统启动，PATH 里没有 Homebrew，常见位置要自己找
+    return shutil.which("agy", path=os.pathsep.join(
+        [os.environ.get("PATH", ""), "/opt/homebrew/bin", "/usr/local/bin", os.path.expanduser("~/.local/bin")]))
+
+
+def agy_usage():
+    """用 agy 的 /usage 查额度（只读，不调用模型）。查不到返回 None。"""
+    agy = find_agy()
+    if not agy:
+        return None
+    try:
+        r = subprocess.run([agy, "-p", "/usage", "--output-format", "json"], stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=25, cwd=DATA_DIR)
+        cmd = json.loads(r.stdout).get("command") or {}
+        if r.returncode != 0 or cmd.get("name") != "usage":
+            raise RuntimeError(f"exit {r.returncode}")
+        quota = {}
+        for g in cmd["data"]["groups"]:
+            for b in g.get("buckets") or []:
+                if not b.get("id") or b.get("disabled") or b.get("remaining_fraction") is None:   # 停用的、没给数字的都不要
+                    continue
+                entry = {"remaining_fraction": float(b["remaining_fraction"])}
+                if iso_to_epoch(b.get("reset_time")):
+                    entry.update(reset_time=b["reset_time"], reset_epoch=iso_to_epoch(b["reset_time"]))
+                quota[b["id"]] = entry
+        return quota or None
+    except Exception as e:
+        log("gemini: agy failed", e)
+        return None
 
 
 def fetch_gemini(state):
@@ -380,10 +412,13 @@ def fetch_gemini(state):
             if quota:
                 break
     state["ag_conn"] = conn
+    source = "local"
+    if not quota:
+        source, quota = "agy", agy_usage()
     if not quota:
         log("gemini: no local server / no quota")
         return
-    save("gemini.json", {"updated": time.time(), "source": "local", "model": load("gemini.json").get("model"),
+    save("gemini.json", {"updated": time.time(), "source": source, "model": load("gemini.json").get("model"),
                          "quota": quota})
     log("gemini: ok", quota)
 
